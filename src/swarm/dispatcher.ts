@@ -98,6 +98,8 @@ type Ctx = {
   staggerMs: number;
   maxAttempts: number;
   retryDelayMs: number;
+  rateRetries?: number | undefined;
+  rateRetryBaseMs?: number | undefined;
   summaryMaxChars: number;
   maxRounds: number;
   clock: Clock;
@@ -188,6 +190,8 @@ async function runTask(ctx: Ctx, task: DispatchTaskState): Promise<void> {
         model: worker.model,
         inputText: composeTaskPrompt(ctx, task.taskId),
         timeoutMs: worker.timeoutMs,
+        rateRetries: ctx.rateRetries,
+        rateRetryBaseMs: ctx.rateRetryBaseMs,
         parentID: ctx.parentID,
       });
     } catch (e) {
@@ -313,6 +317,8 @@ async function run(prior: DispatchState | undefined, roster: Roster, opts: Dispa
       staggerMs: opts.staggerMs,
       maxAttempts,
       retryDelayMs,
+      rateRetries: opts.rateRetries,
+      rateRetryBaseMs: opts.rateRetryBaseMs,
       summaryMaxChars,
       maxRounds,
       clock: opts.clock ?? realClock(),

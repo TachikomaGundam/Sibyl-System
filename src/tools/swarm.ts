@@ -130,7 +130,7 @@ export async function swarmExecute(
 
   // Async door (slice-3, verdict Q4 dual gate): the pipeline below IS the
   // lane; async (default) answers with a receipt, sync is the bounded facade.
-  startLaneDoor(record.runId, record.spaceDir, async () => {
+  startLaneDoor(deps.store, record, async () => {
     try {
 
   // H1 anti-bloat registration (I2 REGISTERED-ONLY): every session created
@@ -150,6 +150,8 @@ export async function swarmExecute(
     goal: args.goal,
     artifact: read.text,
     timeoutMs: options.timeoutMs,
+    rateRetries: options.lane.rateRetries,
+    rateRetryBaseMs: options.lane.rateRetryBaseMs,
     parentID: context.sessionID,
     repair: async (_badText, why) => {
       const redo = await runPersona({
@@ -161,6 +163,8 @@ export async function swarmExecute(
           `${buildRepairDemand(why)} matching the workflow-schema contract: ` +
           '{"tasks":[{"id","title","instructions","dependsOn"}],"concurrency":<int >= 1>,"notes":<string>}',
         timeoutMs: options.timeoutMs,
+        rateRetries: options.lane.rateRetries,
+        rateRetryBaseMs: options.lane.rateRetryBaseMs,
         parentID: context.sessionID,
       });
       return redo.ok ? redo.text : "";
@@ -186,6 +190,8 @@ export async function swarmExecute(
     parentID: context.sessionID,
     concurrencyK: Math.min(options.concurrencyK, plan.schema.concurrency),
     staggerMs: options.staggerMs,
+    rateRetries: options.lane.rateRetries,
+    rateRetryBaseMs: options.lane.rateRetryBaseMs,
     maxRounds: options.maxRounds,
     writeDraft: async ({ taskId, workerId, text }) => {
       const path = join(record.spaceDir, `${workerId}.draft.md`);
@@ -213,6 +219,8 @@ export async function swarmExecute(
       model: slotForModel(options.modelPool, options.swarm.judge, undefined),
       inputText: buildJudgeInput(report),
       timeoutMs: options.timeoutMs,
+      rateRetries: options.lane.rateRetries,
+      rateRetryBaseMs: options.lane.rateRetryBaseMs,
       parentID: context.sessionID,
     });
     const word = judged.ok ? parseJudgeWord(judged.text) : null;

@@ -103,6 +103,8 @@ async function castVote(job: VoteJob): Promise<VoterOutcome> {
     model,
     inputText: buildConsultInput(goal, artifactText),
     timeoutMs: options.timeoutMs,
+    rateRetries: options.lane.rateRetries,
+    rateRetryBaseMs: options.lane.rateRetryBaseMs,
     parentID,
   });
 
@@ -209,7 +211,7 @@ export async function consultExecute(
     goal: args.goal,
   });
 
-  startLaneDoor(record.runId, record.spaceDir, async () => {
+  startLaneDoor(deps.store, record, async () => {
     try {
 
   // H1 anti-bloat registration (I2 REGISTERED-ONLY): every session created

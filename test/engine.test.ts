@@ -524,3 +524,44 @@ test("salvage success path never triggers the retry (one ballot, one session)", 
   assert.equal(result.retried, undefined);
   assert.equal(calls.create.length, 1);
 });
+
+// ---- slice-4: 429 backoff on the SDK channel only --------------------------
+
+const RATE_GOOD = {
+  data: { info: { providerID: "acme-provider", modelID: "acme-model-a" }, parts: [{ type: "text" as const, text: "ballot text" }] },
+};
+
+test("429 backoff: a rate-shaped SDK death is re-called within rateRetries and the lane lives", async () => {
+  let prompts = 0;
+  const { client, calls } = scriptedClient({
+    prompt: () => {
+      prompts += 1;
+      return prompts === 1 ? { error: { name: "APIError", message: "429 Too Many Requests" } } : RATE_GOOD;
+    },
+  });
+  const r = await runPersona({ ...baseOpts(client), timeoutMs: 5_000, rateRetries: 1, rateRetryBaseMs: 100 });
+  assert.equal(r.ok, true, r.ok ? "" : String(r.error));
+  assert.equal(prompts, 2);
+  assert.equal(calls.prompt.length, 2);
+});
+
+test("429 backoff: retries exhausted → error preserved verbatim, exactly 1+rateRetries calls", async () => {
+  const { client, calls } = scriptedClient({
+    prompt: () => ({ error: { name: "APIError", message: "upstream rate limit exceeded" } }),
+  });
+  const r = await runPersona({ ...baseOpts(client), timeoutMs: 5_000, rateRetries: 2, rateRetryBaseMs: 100 });
+  assert.equal(r.ok, false);
+  assert.match(String(r.error), /rate/i);
+  assert.equal(calls.prompt.length, 3); // first + 2 rate retries; wrapper adds none (not timeout-class)
+});
+
+test("429 backoff NEVER touches model-side info.error (transport ruling 2026-10-12 letter-intact)", async () => {
+  const { client, calls } = scriptedClient({
+    prompt: () => ({
+      data: { info: { error: { name: "APIError", message: "429 upstream rate limit" } }, parts: [] },
+    }),
+  });
+  const r = await runPersona({ ...baseOpts(client), timeoutMs: 5_000, rateRetries: 3, rateRetryBaseMs: 100 });
+  assert.equal(r.ok, false);
+  assert.equal(calls.prompt.length, 1); // model-side death: one call, full stop
+});

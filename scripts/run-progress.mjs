@@ -145,10 +145,23 @@ if (flags.get("json")) {
   process.exit(0);
 }
 const inflight = rows.filter((r) => r.status === "running").length;
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 console.log(`# sibyl progress — ${stateFile}`);
 console.log(`# records: ${String(rows.length)}  in-flight: ${String(inflight)}  shown: ${String(shown.length)}`);
 for (const r of shown) {
-  const mark = r.status === "running" ? "  <-- IN FLIGHT" : "";
+  const mark =
+    r.status !== "running"
+      ? ""
+      : r.ownerPid !== undefined && !pidAlive(r.ownerPid)
+        ? `  <-- ORPHAN-LIKELY (pid ${String(r.ownerPid)} dead)`
+        : "  <-- IN FLIGHT";
   console.log(`${r.runId}  ${r.kind}  ${r.status}  verdict=${verdictText(r.verdict)}  files=${String(r.files.length)}  elapsed=${String(r.elapsedSec ?? "?")}s  updated=${r.updatedAt ?? "?"}${mark}`);
   if (r.status === "running" || runId) {
     for (const f of r.files) console.log(`    ${f.name}  ${String(f.bytes)}B  ${f.mtime}`);

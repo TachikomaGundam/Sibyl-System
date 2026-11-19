@@ -152,6 +152,11 @@ export type RunPersonaOptions = {
   salvageMs?: number | undefined;
   /** Poll interval of the salvage loop; tests shrink it, production default 5s. */
   salvagePollMs?: number | undefined;
+  /** slice-4 429 backoff: extra calls on SDK-channel rate deaths (429/rate
+   * text) before the error stands. info.error stays untouched (ruling
+   * 2026-10-12). Default 0 = behavior identical to pre-slice-4. */
+  rateRetries?: number | undefined;
+  rateRetryBaseMs?: number | undefined;
   /** Nest the child session under the CALLING session (L1 UI hygiene): the TUI
    * session picker lists only root sessions (`parentID: null` query), so a
    * parented voter/worker never clutters the human's top-level session list,
@@ -277,9 +282,8 @@ async function runPersonaAttempt(opts: RunPersonaOptions, attempt: number): Prom
       (persona.disallowedTools ?? DEFAULT_DISALLOWED_TOOLS).map((name) => [name, false]),
     );
     const raceExpiredAt = Date.now();
-    let prompted: PromptResponse;
-    try {
-      prompted = await withTimeout(
+    const callPrompt = (): Promise<PromptResponse> =>
+      withTimeout(
         client.session.prompt({
           path: { id: sessionID },
           body: {
@@ -294,9 +298,7 @@ async function runPersonaAttempt(opts: RunPersonaOptions, attempt: number): Prom
         remainingMs,
         "session.prompt",
       );
-    } catch (e) {
-      const promptFailure = e instanceof Error ? e.message : errMessage(e);
-      if (!SALVAGE_ELIGIBLE_PROMPT_FAILURE.test(promptFailure)) throw e;
+    const salvageOrFail = async (promptFailure: string): Promise<PersonaRunResult> => {
       const graceMs = opts.salvageMs ?? timeoutMs;
       const outcome = await salvageAfterPromptTimeout(
         client,
@@ -318,6 +320,37 @@ async function runPersonaAttempt(opts: RunPersonaOptions, attempt: number): Prom
         salvaged: true,
         salvageExtraMs: Date.now() - raceExpiredAt,
       };
+    };
+    let prompted: PromptResponse;
+    try {
+      prompted = await callPrompt();
+    } catch (e) {
+      const promptFailure = e instanceof Error ? e.message : errMessage(e);
+      if (!SALVAGE_ELIGIBLE_PROMPT_FAILURE.test(promptFailure)) throw e;
+      return await salvageOrFail(promptFailure);
+    }
+    // slice-4 429 backoff (GOVERNANCE LOCK): ONLY the SDK transport channel
+    // (prompted.error) with rate-limit shape is re-called. The owner's pinned
+    // transport ruling (2026-10-12: runPersona retries transport exactly once,
+    // "Model-side errors (info.error), parse failures and substantive outcomes
+    // never retry") stays letter-intact — info.error below is untouched by this
+    // loop; a rate-shaped info.error stays a named gap (policy-change request
+    // filed to the owner, not silently widened). Ladder: rateRetryBaseMs·3^k.
+    let rateTry = 0;
+    while (
+      rateTry < (opts.rateRetries ?? 0) &&
+      prompted.error != null &&
+      (errMessage(prompted.error).includes("429") || /rate/i.test(errMessage(prompted.error)))
+    ) {
+      rateTry += 1;
+      await new Promise((r) => setTimeout(r, Math.min(60_000, (opts.rateRetryBaseMs ?? 5_000) * 3 ** (rateTry - 1))));
+      try {
+        prompted = await callPrompt();
+      } catch (e) {
+        const promptFailure = e instanceof Error ? e.message : errMessage(e);
+        if (!SALVAGE_ELIGIBLE_PROMPT_FAILURE.test(promptFailure)) throw e;
+        return await salvageOrFail(promptFailure);
+      }
     }
     if (prompted.error) {
       const channel = errMessage(prompted.error);

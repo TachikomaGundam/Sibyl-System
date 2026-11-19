@@ -88,7 +88,7 @@ export async function auditExecute(
 
   const { record } = await deps.store.createRun({ kind: "audit", artifact: start.source, goal: args.goal });
 
-  startLaneDoor(record.runId, record.spaceDir, async () => {
+  startLaneDoor(deps.store, record, async () => {
     try {
       const seal = (patch: { status: "done" | "failed"; notes: string; verdict?: NonNullable<RunRecord["verdict"]> }) =>
         deps.store.appendOrUpdate({ ...record, ...patch, updatedAt: new Date().toISOString() });

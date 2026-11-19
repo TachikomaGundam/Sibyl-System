@@ -25,6 +25,7 @@
 
 import { parseOptions } from "./options.ts";
 import { RunStore } from "./state/index.ts";
+import { configureLaneAdmission, reapOrphanLanes } from "./tools/doors.ts";
 import { buildConsultTool } from "./tools/consult.ts";
 import { buildReviewTool } from "./tools/review.ts";
 import { buildAnchorTool } from "./tools/anchor.ts";
@@ -82,6 +83,18 @@ const SibylPlugin: V2Plugin = {
       resolveDirectory: makeDirectoryResolver(ctx.session, state),
     };
     const tools = buildSibylTools(deps);
+
+    // slice-4 seams: sync the admission gate to parsed options, then reap the
+    // ghost rows the last process left behind (running rows whose owner pid
+    // is dead — serve restart / crash class). Fire-and-forget: a store that
+    // cannot be read must not block tool registration; the wait door re-seals
+    // on demand either way.
+    configureLaneAdmission(parsed.options.lane.maxConcurrentLanes);
+    void reapOrphanLanes(deps.store).then((n) => {
+      if (n > 0) console.error(`[sibyl] reaped ${String(n)} orphan lane row(s) (ORPHANED-BY-RESTART)`);
+    }).catch((err: unknown) => {
+      console.error(`[sibyl] orphan reap failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
 
     // Registration is a pure replay over the fresh editor (transform
     // callbacks must be sync + cheap + replayable per the 2.x contract).

@@ -184,6 +184,16 @@ export const pluginOptionsSchema = z
       /** Exam venue: absolute dirs tmpfs-masked from the candidate (grader files,
        * other runs). Empty = venue runs unsandboxed and SAYS SO on the voice face. */
       examMaskDirs: z.array(z.string().min(2)).default([]),
+      /** slice-4 admission gate (verdict Q6c): lanes (consult/swarm/audit)
+       * held concurrently by one process. Conservative default 2 — raising it
+       * is gated on an owner capacity receipt; this knob is the named lever. */
+      maxConcurrentLanes: z.number().int().min(1).max(8).default(2),
+      /** slice-4 429 backoff: engine prompt seats retry SDK-channel rate deaths
+       * (429/rate text) on a rateRetryBaseMs·3^k ladder capped at 60s. The
+       * model-side info.error channel is NOT retried (owner transport ruling
+       * 2026-10-12 stays letter-intact). */
+      rateRetries: z.number().int().min(0).max(5).default(2),
+      rateRetryBaseMs: z.number().int().min(100).max(60_000).default(5_000),
     })
     .superRefine((lane, ctx) => {
       if (lane.roleTimeoutMs + lane.roleSalvageGraceMs > WAIT_DOOR_MS) {

@@ -632,4 +632,13 @@ test("slice-3 wait door covers lane records: sealed APPROVE exits 0, running exi
   const r3 = await run([live.runId, "--timeout-ms", "400", "--poll-ms", "100"]);
   assert.equal(r3.code, 3, r3.out);
   assert.match(r3.out, /timed out after 400 ms/);
+  // slice-4: a running row whose owner process is dead is an ORPHAN — the
+  // wait door seals it named and exits 1 instead of waiting on a ghost.
+  const { record: ghost } = await store.createRun({ kind: "consult", artifact: "c.md", goal: "g" });
+  await store.appendOrUpdate({ ...ghost, ownerPid: 999_999 });
+  const r1 = await run([ghost.runId, "--timeout-ms", "400", "--poll-ms", "100"]);
+  assert.equal(r1.code, 1, r1.out);
+  assert.match(r1.out, /ORPHANED-BY-RESTART/);
+  const ghostRow = await store.getRun(ghost.runId);
+  assert.equal(ghostRow?.status, "failed", "the wait door must seal the orphan it saw, not just report it");
 });

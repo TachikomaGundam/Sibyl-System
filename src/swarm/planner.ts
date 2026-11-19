@@ -22,6 +22,8 @@ export type PlanOptions = {
   /** The artifact under consideration (path or inline text, as the driver provides). */
   artifact: string;
   timeoutMs?: number;
+  rateRetries?: number | undefined;
+  rateRetryBaseMs?: number | undefined;
   parentID?: string | undefined;
   /** Plan §75: verdict-layer repair PATTERN applied to the schema pass (verdict's own repair is Verdict-typed). */
   repair?: (badText: string, why: string) => string | Promise<string>;
@@ -176,6 +178,8 @@ export async function planWorkflow(opts: PlanOptions): Promise<PlanResult> {
       model: opts.model,
       inputText: buildPlanInstruction(opts.goal, opts.artifact),
       ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      rateRetries: opts.rateRetries,
+      rateRetryBaseMs: opts.rateRetryBaseMs,
       ...(opts.parentID !== undefined ? { parentID: opts.parentID } : {}),
     });
   } catch (e) {

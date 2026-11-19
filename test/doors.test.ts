@@ -108,3 +108,86 @@ test("async=false within window: sealed face from the lane (receipt file or seal
   assert.match(out, /SIBYL CONSULT: CANNOT_ANSWER|sealed record run sibyl-\S+ status=done verdict=CANNOT_ANSWER/);
   assert.doesNotMatch(out, /NOT a verdict/);
 });
+
+// ---- slice-4: admission gate + orphan reaper ------------------------------
+
+import { configureLaneAdmission, laneGateStats, reapOrphanLanes } from "../src/tools/doors.ts";
+
+async function drainGate(): Promise<void> {
+  for (let i = 0; i < 200 && laneGateStats().running > 0; i++) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+test("admission gate: a lane beyond the cap queues and names itself on the running row", async () => {
+  await drainGate(); // prior tests' lanes may still hold the shared gate
+  configureLaneAdmission(1);
+  try {
+    const { deps } = await fixture(150);
+    const outA = await consultExecute(deps, { artifact: ARTIFACT, goal: "g-a" }, ctx());
+    const outB = await consultExecute(deps, { artifact: ARTIFACT, goal: "g-b" }, ctx());
+    const idA = /run (sibyl-[0-9TZ-]+-[0-9a-f]+)/.exec(outA)?.[1];
+    const idB = /run (sibyl-[0-9TZ-]+-[0-9a-f]+)/.exec(outB)?.[1];
+    assert.ok(idA !== undefined && idB !== undefined);
+    // B's stamp lands while it is queued; the queue note is the RUNNING face
+    // (the final seal's own notes describe the outcome — queueing is history;
+    // the same holds for ownerPid: it anchors the orphan law on RUNNING rows,
+    // a sealed row needs no owner process).
+    let recB = await deps.store.getRun(idB);
+    for (let i = 0; i < 100 && (recB?.notes === undefined || !recB.notes.includes("QUEUED")); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      recB = await deps.store.getRun(idB);
+    }
+    assert.equal(recB?.status, "running", "a queued lane must be visible as running while it waits");
+    assert.match(recB?.notes ?? "", /QUEUED-ADMISSION \(gate=1\)/);
+    const recA = await deps.store.getRun(idA);
+    assert.doesNotMatch(recA?.notes ?? "", /QUEUED/, "the first lane must not claim a queue it never stood in");
+    await sealed(deps, idA);
+    await sealed(deps, idB); // release hand-off must fire or this hangs
+  } finally {
+    configureLaneAdmission(2);
+    await drainGate();
+  }
+});
+
+test("admission stamp carries ownerPid (the orphan-law anchor) onto the running row", async () => {
+  await drainGate();
+  const { deps } = await fixture(300); // slow ballots keep the running face observable
+  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "g" }, ctx());
+  const id = /run (sibyl-[0-9TZ-]+-[0-9a-f]+)/.exec(out)?.[1];
+  assert.ok(id !== undefined);
+  let rec = await deps.store.getRun(id);
+  for (let i = 0; i < 100 && rec?.ownerPid === undefined; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    rec = await deps.store.getRun(id);
+  }
+  assert.equal(rec?.status, "running");
+  assert.equal(rec?.ownerPid, process.pid);
+  await sealed(deps, id);
+});
+
+test("orphan reaper: dead-pid and silent-legacy running rows die named; live rows stand", async () => {
+  const { deps } = await fixture(0);
+  const store = deps.store;
+  const { record: dead } = await store.createRun({ kind: "consult", artifact: "a", goal: "g" });
+  await store.appendOrUpdate({ ...dead, ownerPid: 999_999 });
+  const { record: legacy } = await store.createRun({ kind: "consult", artifact: "a", goal: "g" });
+  await store.appendOrUpdate({
+    ...legacy,
+    createdAt: new Date(Date.now() - 3_600_000).toISOString(),
+    updatedAt: new Date(Date.now() - 120_000).toISOString(),
+  });
+  const { record: live } = await store.createRun({ kind: "consult", artifact: "a", goal: "g" });
+  await store.appendOrUpdate({ ...live, ownerPid: process.pid });
+  const recentLegacy = await store.createRun({ kind: "swarm", artifact: "a", goal: "g" });
+  const n = await reapOrphanLanes(store);
+  assert.equal(n, 2);
+  const d = await store.getRun(dead.runId);
+  assert.equal(d?.status, "failed");
+  assert.match(d?.notes ?? "", /ORPHANED-BY-RESTART \(pid 999999 dead\)/);
+  const l = await store.getRun(legacy.runId);
+  assert.equal(l?.status, "failed");
+  assert.match(l?.notes ?? "", /ORPHANED-BY-RESTART \(legacy row without ownerPid, silent past floor\)/);
+  assert.equal((await store.getRun(live.runId))?.status, "running");
+  assert.equal((await store.getRun(recentLegacy.record.runId))?.status, "running", "a stamp-window row younger than the floor must not be reaped");
+});

@@ -131,6 +131,10 @@ export type RunRecord = {
   createdAt: string;
   updatedAt: string;
   notes?: string;
+  /** slice-4 orphan law: a running row must name the process holding its lane.
+   * Written by the door at lane start; the reaper seals rows whose owner pid
+   * is dead (serve restart / crash). Undefined = pre-slice-4 legacy row. */
+  ownerPid?: number;
   instrument?: InstrumentRef;
   independence?: IndependenceRef;
   reclaim?: SessionReclaimSummary;
@@ -252,6 +256,13 @@ export function validateEntry(raw: unknown): EntryVerdict {
   if (notes !== undefined) {
     if (typeof notes !== "string") return { ok: false, reason: "notes must be a string when present" };
     record.notes = notes;
+  }
+  const ownerPid = field(raw, "ownerPid");
+  if (ownerPid !== undefined) {
+    if (typeof ownerPid !== "number" || !Number.isInteger(ownerPid) || ownerPid <= 0) {
+      return { ok: false, reason: "ownerPid must be a positive integer when present" };
+    }
+    record.ownerPid = ownerPid;
   }
   const instrument = field(raw, "instrument");
   if (instrument !== undefined) {

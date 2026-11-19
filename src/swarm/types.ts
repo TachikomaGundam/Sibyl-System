@@ -140,6 +140,9 @@ export type DispatchOptions = {
   maxAttempts?: number;
   /** Sleep between attempts of the same task. */
   retryDelayMs?: number;
+  /** slice-4 429 backoff threaded to runPersona (engine-side SDK channel). */
+  rateRetries?: number | undefined;
+  rateRetryBaseMs?: number | undefined;
   /** Fan-in truncation width for downstream conclusions. */
   summaryMaxChars?: number;
   /** Round budget (wave-cycles); defaults to the max minted roundBudget. */

@@ -25,6 +25,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { compactIso, isIndependenceShape, type IndependenceRef } from "./state/record.ts";
 import { RunStore } from "./state/index.ts";
+import { isOrphanRow, orphanSeal } from "./tools/doors.ts";
 import { instrumentFace } from "./instrument.ts";
 import { DEFAULT_CHAMBER_LEDGER, listChecksumTargets, loadLedger, probeProvenance, RECORD_FILE, spotcheckCommand, writeChecksums, type ChamberRecord } from "./state/chamber.ts";
 import { buildVoice, renderVoice } from "./chamber/synthesis.ts";
@@ -586,10 +587,16 @@ export async function main(argv: readonly string[]): Promise<number> {
         }
       }
       if (lane !== "chamber") {
-        const rec = await store.getRun(arg);
+        let rec = await store.getRun(arg);
         if (rec !== undefined) {
           lane = "store";
-          if (rec.status !== "running") {
+          // slice-4: a running row whose owner pid is dead is a ghost — the
+          // wait door seals the death certificate instead of waiting forever.
+          if (isOrphanRow(rec)) {
+            await orphanSeal(store, rec, `pid ${String(rec.ownerPid)} dead, seen by wait door`);
+            rec = await store.getRun(arg);
+          }
+          if (rec !== undefined && rec.status !== "running") {
             const vt = rec.verdict?.verdict ?? "(no-verdict)";
             console.log(`status=${rec.status} verdict=${vt} kind=${rec.kind} run=${rec.runId}`);
             console.log(`notes=${rec.notes !== undefined && rec.notes.length > 0 ? rec.notes : "(none)"}`);

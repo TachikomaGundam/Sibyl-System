@@ -23,26 +23,139 @@ export const LANE_RECEIPT_FILE = "LANE_RECEIPT.txt";
  * instead of holding the seat hostage for 12 minutes. */
 export const DEFAULT_SYNC_WAIT_MS = 60_000;
 
+/** slice-4 legacy-orphan age floor: a running row without an ownerPid stamp
+ * is only reaped once it has been silent this long (guards the microsecond
+ * window between createRun and the door's stamp). */
+export const LEGACY_ORPHAN_MIN_MS = 60_000;
+
 const inflight = new Map<string, Promise<void>>();
+
+// ---- slice-4 admission gate (verdict Q6c: conservative static default; the
+// raise is gated on an owner capacity receipt, options.lane.maxConcurrentLanes
+// is the named lever). FIFO over one process; single-serve is the named
+// assumption of the whole runs.json store (rename-serialized).
+let gateMax = 2;
+let gateRunning = 0;
+const gateQueue: (() => void)[] = [];
+
+/** Test/activate seam: sync the gate to parsed options once per process. */
+export function configureLaneAdmission(maxConcurrentLanes: number): void {
+  gateMax = Math.max(1, Math.floor(maxConcurrentLanes));
+}
+
+/** Admission observability (tests, dashboards): current gate occupancy. */
+export function laneGateStats(): { running: number; queued: number; max: number } {
+  return { running: gateRunning, queued: gateQueue.length, max: gateMax };
+}
+
+function acquireSlot(claimed: boolean): Promise<void> {
+  // A synchronous claim (counted by the caller at door start) skips the
+  // queue; a queued door waits for a release hand-off. Counting sync at door
+  // start is what makes queuedNow deterministic for the very next door.
+  if (claimed) return Promise.resolve();
+  return new Promise<void>((res) => {
+    gateQueue.push(res);
+  });
+}
+
+function releaseSlot(): void {
+  const next = gateQueue.shift();
+  if (next === undefined) gateRunning -= 1;
+  else next(); // slot handed over: count unchanged
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
 
 /** Launch the lane body and return now. body must seal its own record on
  * every path (doors wrap crash-sealing at the call site); this belt catches
- * anything else so nothing rejects into the void. */
-export function startLaneDoor(runId: string, spaceDir: string, body: () => Promise<string>): void {
-  if (inflight.has(runId)) return; // one identity, one lane
-  const p = body()
+ * anything else so nothing rejects into the void.
+ * slice-4: stamps ownerPid (the orphan-law anchor) BEFORE the body starts —
+ * the store queue preserves write order, so the stamp can never resurrect a
+ * sealed row — and queues behind the admission gate, naming itself
+ * QUEUED-ADMISSION in notes when it has to wait. */
+export function startLaneDoor(store: RunStore, record: RunRecord, body: () => Promise<string>): void {
+  if (inflight.has(record.runId)) return; // one identity, one lane
+  const queuedNow = gateRunning >= gateMax;
+  if (!queuedNow) gateRunning += 1; // synchronous claim (see acquireSlot)
+  const stamped: RunRecord = {
+    ...record,
+    ownerPid: process.pid,
+    ...(queuedNow
+      ? { notes: `${record.notes !== undefined && record.notes.length > 0 ? `${record.notes} · ` : ""}QUEUED-ADMISSION (gate=${String(gateMax)})` }
+      : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  const p = store
+    .appendOrUpdate(stamped)
+    .catch((err: unknown) => {
+      console.error(`[sibyl door] ownerPid stamp failed for ${record.runId}: ${errMessage(err)}`);
+    })
+    .then(() => acquireSlot(!queuedNow))
+    .then(() => body())
     .then(async (text) => {
-      await writeFile(join(spaceDir, LANE_RECEIPT_FILE), text.endsWith("\n") ? text : `${text}\n`, "utf8").catch((err: unknown) => {
-        console.error(`[sibyl door] receipt file write failed for ${runId}: ${errMessage(err)}`);
+      await writeFile(join(record.spaceDir, LANE_RECEIPT_FILE), text.endsWith("\n") ? text : `${text}\n`, "utf8").catch((err: unknown) => {
+        console.error(`[sibyl door] receipt file write failed for ${record.runId}: ${errMessage(err)}`);
       });
     })
     .catch((err: unknown) => {
-      console.error(`[sibyl door] lane ${runId} body threw past its own guard: ${errMessage(err)}`);
-    });
-  inflight.set(runId, p);
+      console.error(`[sibyl door] lane ${record.runId} body threw past its own guard: ${errMessage(err)}`);
+    })
+    .finally(() => releaseSlot());
+  inflight.set(record.runId, p);
   void p.finally(() => {
-    inflight.delete(runId);
+    inflight.delete(record.runId);
   });
+}
+
+/** Seal a running row whose lane-holder process is gone. The row is the
+ * authority that a lane EXISTS; when its pid is dead the row is a ghost, and
+ * ghosts get a named death certificate, never a resurrection. */
+export async function orphanSeal(store: RunStore, rec: RunRecord, why: string): Promise<void> {
+  await store
+    .appendOrUpdate({
+      ...rec,
+      status: "failed",
+      notes: `${rec.notes !== undefined && rec.notes.length > 0 ? `${rec.notes} · ` : ""}ORPHANED-BY-RESTART (${why})`,
+      updatedAt: new Date().toISOString(),
+    })
+    .catch(() => {});
+}
+
+/** Reaper seam (plugin activate + tests): every running row either names a
+ * live owner pid or dies named here. Legacy rows (no ownerPid, silent past
+ * LEGACY_ORPHAN_MIN_MS) are the 17-row stale class from pre-slice-4 wheels. */
+export async function reapOrphanLanes(store: RunStore): Promise<number> {
+  let reaped = 0;
+  const now = Date.now();
+  const rows = await store.load();
+  for (const rec of rows) {
+    if (rec.status !== "running") continue;
+    if (rec.ownerPid !== undefined) {
+      if (!pidAlive(rec.ownerPid)) {
+        await orphanSeal(store, rec, `pid ${String(rec.ownerPid)} dead`);
+        reaped += 1;
+      }
+      continue;
+    }
+    const ageMs = now - Date.parse(rec.updatedAt);
+    if (Number.isFinite(ageMs) && ageMs > LEGACY_ORPHAN_MIN_MS) {
+      await orphanSeal(store, rec, "legacy row without ownerPid, silent past floor");
+      reaped += 1;
+    }
+  }
+  return reaped;
+}
+
+/** Wait-door self-heal predicate: a running row this door can prove dead. */
+export function isOrphanRow(rec: RunRecord): boolean {
+  return rec.status === "running" && rec.ownerPid !== undefined && !pidAlive(rec.ownerPid);
 }
 
 /** The receipt face: door semantics are the wait door's, not a verdict. */
