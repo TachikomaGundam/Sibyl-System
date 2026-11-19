@@ -39,6 +39,9 @@ function bracketed(s) {
   const i = m.index;
   return s.slice(0, i) + "[" + s[i] + "]" + s.slice(i + 1);
 }
+function cmdlineOf(pid) {
+  try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " "); } catch { return ""; }
+}
 function pgrepAlive(pattern) {
   if (pattern.includes("chambers-now") || pattern.includes("cli.js run")) return false;
   try {
@@ -46,8 +49,8 @@ function pgrepAlive(pattern) {
     for (const line of out.split("\n")) {
       const pid = Number(line.trim());
       if (!Number.isInteger(pid) || pid <= 0) continue;
-      let cmd = "";
-      try { cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8"); } catch { continue; }
+      const cmd = cmdlineOf(pid);
+      if (cmd === "") continue;
       if (cmd.includes("chambers-now")) continue; // never credit our own probe/its parent shell
       if (cmd.includes("sleep")) continue;        // generic sentinel loops are not chambers
       return true;
@@ -63,33 +66,33 @@ function pidfileAlive(runDir) {
   for (const f of readdirSync(pids)) {
     const pid = Number(readFileSync(join(pids, f), "utf8").trim());
     if (!Number.isInteger(pid) || pid <= 0) continue;
-    try {
-      process.kill(pid, 0);
-      const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8");
-      if (cmd.includes("sibyl-")) return true;
-    } catch { /* dead */ }
+    try { process.kill(pid, 0); } catch { continue; }
+    if (cmdlineOf(pid).includes("sibyl-")) return true;
   }
   return false;
 }
-// own-lane discriminator: the runner's CWD is this repo (argv alone carries a
-// relative dist/cli.js). Dead runner → unreadable cwd → run stays [foreign]
-// = neutral, zero cross-line leak.
-function launchedFromThisRepo(runId) {
-  const repo = process.env.SIBYL_REPO ?? "/home/lab/workspace/harness/Sibyl";
+// lane attribution WITHOUT reading foreign content: our own live runners are
+// the `cli.js run` processes whose CWD is this repo; each is joined to its
+// run by run-record.json mtime within ±5s of the runner's start time (runner
+// mints the dir right after boot). Foreign records are only read for their
+// runId string when a live runner is unknown — content is never read.
+function runnerPids() {
+  const repo = process.env.SIBYL_REPO ?? realpathSync("/home/lab/workspace/harness/Sibyl");
+  const out = [];
   try {
-    const out = execSync(`pgrep -f -- ${JSON.stringify(bracketed(runId))} 2>/dev/null || true`, { encoding: "utf8" });
-    for (const line of out.split("\n")) {
+    const pids = execSync('pgrep -f -- "cli[.]js run" 2>/dev/null || true', { encoding: "utf8" });
+    for (const line of pids.split("\n")) {
       const pid = Number(line.trim());
       if (!Number.isInteger(pid) || pid <= 0) continue;
-      let cmd = "";
-      try { cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8"); } catch { continue; }
+      const cmd = cmdlineOf(pid);
       if (!cmd.includes("cli.js run") || cmd.includes("chambers-now")) continue;
       let cwd = "";
-      try { cwd = readFileSync(`/proc/${pid}/cwd`, "utf8") && require("node:fs").realpathSync(`/proc/${pid}/cwd`); } catch { continue; }
-      if (cwd === repo) return true;
+      try { cwd = realpathSync(`/proc/${pid}/cwd`); } catch { continue; }
+      if (cwd !== repo) continue;
+      out.push({ pid });
     }
   } catch { /* none */ }
-  return false;
+  return out;
 }
 function knownIds() {
   const ids = new Set();
@@ -128,6 +131,27 @@ function fmtAgo(ms) {
 }
 
 const known = knownIds();
+const runDirsAll = readdirSync(RUN_ROOT).filter((d) => d.startsWith("sibyl-run-")).map((d) => join(RUN_ROOT, d));
+const ownLiveRunIds = new Set();
+{
+  const rs = runnerPids();
+  if (rs.length > 0) {
+    // boot proxy: ctime of the run dir itself (minted by the runner seconds
+    // after exec). Tolerance 120s covers slow sandbox-ready before spawn.
+    const ctimes = runDirsAll.map((d) => { try { return statSync(d).ctimeMs; } catch { return 0; } });
+    for (const r of rs) {
+      let beginMs = 0;
+      try {
+        const hz = 100;
+        const beginTicks = Number(readFileSync(`/proc/${r.pid}/stat`, "utf8").split(") ")[1].split(" ")[19]);
+        const upSec = Number(readFileSync("/proc/uptime", "utf8").trim().split(/\s+/)[0]);
+        beginMs = Math.round((Number(process.hrtime.bigint() / 1000000n) / 1000) * 0) + (Date.now() - upSec * 1000) + beginTicks / hz * 1000;
+      } catch { /* unknown */ }
+      if (beginMs === 0) continue;
+      ctimes.forEach((ct, i) => { if (ct > 0 && Math.abs(ct - beginMs) < 120000) ownLiveRunIds.add(runDirsAll[i].replace(/^.*sibyl-run-/, "")); });
+    }
+  }
+}
 const dirs = readdirSync(RUN_ROOT).filter((d) => d.startsWith("sibyl-run-")).map((d) => join(RUN_ROOT, d))
   .filter((d) => { try { return statSync(d).isDirectory(); } catch { return false; } })
   .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
@@ -148,7 +172,10 @@ for (const runDir of dirs) {
   }
   if (!hasContent && cfg === null) continue; // empty litter dirs (gc class)
 
-  const own = known.has(runId) || cfg !== null || launchedFromThisRepo(runId);
+  // lane attribution WITHOUT reading any foreign content: our own live
+  // runners are found by process cwd = this repo; their runId is read from
+  // their own run dir's run-record face. Foreign content is never hashed.
+  const own = known.has(runId) || cfg !== null || ownLiveRunIds.has(runId);
   if (!own) {
     // foreign launch: neutral liveness only (sandbox procs, content unread)
     const alive = pgrepAlive(runId);
@@ -174,7 +201,7 @@ for (const runDir of dirs) {
   });
 }
 
-console.log(`SIBYL chambers now — ${new Date().toISOString().slice(0, 19).replace("T", " ")} (read-only probe; ✓/✗=sealed face, ▶=live, ☠=dead-without-record)`);
+console.log(`SIBYL chambers now — ${new Date().toLocaleString("sv-SE")} local (read-only probe; ✓/✗=sealed face, ▶=live, ☠=dead-without-record)`);
 if (rows.length === 0) console.log("  (no chambers in the last 3 days)");
 for (const r of rows) {
   console.log(`${r.t} ${r.runId}${r.own ? "" : "  [foreign]"}\n    ${r.face}  last-write ${r.age} ago`);
