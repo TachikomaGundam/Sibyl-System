@@ -221,10 +221,45 @@ test("planSweep: only sealed + terminal + past-grace moves", () => {
       { name: "running", uidOk: true, sealed: true, terminal: false, ageMs: 999_999_999 },
       { name: "foreign", uidOk: false, sealed: true, terminal: true, ageMs: 999_999_999 },
     ],
-    { olderThanMs: 3_600_000 },
+    { olderThanMs: 3_600_000, abandonedAfterMs: 3_600_000_000 },
   );
   assert.equal(plan.find((p) => p.name === "ok")!.action, "move");
   for (const n of ["young", "unsealed", "running", "foreign"]) assert.equal(plan.find((p) => p.name === n)!.action, "keep");
+});
+
+// PCB-line order 2026-11-19: unsealed/non-terminal dirs must have a BOUNDED exit
+// (relocation, never deletion) — "kept forever" was the loss-on-reboot defect.
+test("planSweep: abandoned class relocates old unsealed/non-terminal, keeps young + foreign", () => {
+  const D = 86_400_000;
+  const plan: SweepPlanRow[] = planSweep(
+    [
+      { name: "empty-litter", uidOk: true, sealed: false, terminal: false, ageMs: 31 * D },
+      { name: "unsealed-terminal-old", uidOk: true, sealed: false, terminal: true, ageMs: 45 * D },
+      { name: "sealed-nonterminal-old", uidOk: true, sealed: true, terminal: false, ageMs: 60 * D },
+      { name: "in-flight-young-unsealed", uidOk: true, sealed: false, terminal: false, ageMs: 29 * D },
+      { name: "foreign-old-unsealed", uidOk: false, sealed: false, terminal: false, ageMs: 90 * D },
+      { name: "sealed-terminal-old", uidOk: true, sealed: true, terminal: true, ageMs: 31 * D },
+    ],
+    { olderThanMs: 24 * 3_600_000, abandonedAfterMs: 30 * D },
+  );
+  for (const n of ["empty-litter", "unsealed-terminal-old", "sealed-nonterminal-old"])
+    assert.equal(plan.find((p) => p.name === n)!.action, "archive-abandoned", n);
+  assert.equal(plan.find((p) => p.name === "in-flight-young-unsealed")!.action, "keep");
+  assert.equal(plan.find((p) => p.name === "foreign-old-unsealed")!.action, "keep"); // uid guard unchanged, wins over abandonment
+  assert.equal(plan.find((p) => p.name === "sealed-terminal-old")!.action, "move"); // trusted path unchanged
+});
+
+test("planSweep: default abandoned threshold is 30d when opts omit it", () => {
+  const D = 86_400_000;
+  const plan: SweepPlanRow[] = planSweep(
+    [
+      { name: "old", uidOk: true, sealed: false, terminal: false, ageMs: 31 * D },
+      { name: "not-quite", uidOk: true, sealed: false, terminal: false, ageMs: 29 * D },
+    ],
+    { olderThanMs: 24 * 3_600_000 },
+  );
+  assert.equal(plan.find((p) => p.name === "old")!.action, "archive-abandoned");
+  assert.equal(plan.find((p) => p.name === "not-quite")!.action, "keep");
 });
 
 test("moveDir: plain move + collision suffix", async () => {
@@ -240,6 +275,35 @@ test("moveDir: plain move + collision suffix", async () => {
   await moveDir(src, archive); // collision path
   const entries = await import("node:fs/promises").then((fs) => fs.readdir(archive));
   assert.equal(entries.length, 2);
+});
+
+// CLI end-to-end for the abandoned class: --apply relocates an old unsealed dir
+// into <archive>/abandoned/ with a GC-ABANDONED.json marker (nothing deleted).
+test("gc CLI --apply: abandoned dir relocated to archive/abandoned with marker", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sibyl-gc-cli-"));
+  const runRoot = join(root, "tmp");
+  const archive = join(root, "archive");
+  const litter = join(runRoot, "sibyl-run-sibyl-old-0001");
+  await mkdir(litter, { recursive: true });
+  await writeFile(join(litter, "target"), "partial", "utf8"); // partial, never sealed
+  const res = spawnSync(
+    process.execPath,
+    [
+      join(import.meta.dirname, "..", "scripts", "gc-run-dirs.mjs"),
+      `--root=${runRoot}`,
+      `--archive=${archive}`,
+      "--abandoned-after-days=0",
+      "--apply",
+    ],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  assert.ok(res.stdout.includes("archived-abandoned sibyl-run-sibyl-old-0001"), res.stdout);
+  await stat(litter).then(() => assert.fail("litter still in run root"), () => undefined);
+  const marker = JSON.parse(await readFile(join(archive, "abandoned", "sibyl-run-sibyl-old-0001", "GC-ABANDONED.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(marker.kind, "gc-abandoned");
+  assert.equal(marker.name, "sibyl-run-sibyl-old-0001");
+  assert.equal(await readFile(join(archive, "abandoned", "sibyl-run-sibyl-old-0001", "target"), "utf8"), "partial"); // content preserved
 });
 
 function fixtureDb(path: string, rows: { id: string; title: string; t: number; parent_id?: string | null }[]) {
