@@ -284,8 +284,17 @@ class Protocol {
     }
     if (!facts.ok) {
       const why = facts.timedOut ? "timeout" : `rc=${String(facts.rc)} signal=${String(facts.signal)}`;
-      this.#gaps.push(`${role} round ${String(round)} (${kind}): ${why}; artifact ${text.trim().length > 0 ? "PARTIAL kept" : "absent"}`);
-      return facts.timedOut ? { rel, facts } : null;
+      const hasBytes = text.trim().length > 0;
+      this.#gaps.push(
+        `${role} round ${String(round)} (${kind}): ${why}; artifact ${hasBytes ? "PARTIAL kept — CONSUMED downstream (hashed+sealed like any artifact; judge sees the gap note)" : "absent"}`,
+      );
+      // A dead member WITH bytes stays a receipt: the partial is hashed into the
+      // record (above) and sealed — refusing to read verified bytes starves the
+      // chamber for work it already has (SimpleCut failure 2026-11-19: one slow
+      // role executed five completed roles). Zero-byte death returns null as
+      // before — fail-closed for true absence unchanged. Whether the death is
+      // consumable is decided by #lost (bytes predicate), not by cause.
+      return hasBytes ? { rel, facts } : null;
     }
     if (text.trim().length === 0) {
       this.#gaps.push(`${role} round ${String(round)} (${kind}): alive but no artifact on disk (L5 violation)`);
@@ -298,8 +307,24 @@ class Protocol {
     return this.#record.roster.find((r) => r.role === role)?.modelId ?? "";
   }
 
+  /** Judge-phase predicate: all-or-nothing. ANY process death — kill, crash,
+   * or timeout — means the judge never signed its verdict. The interim seed
+   * (NEEDS_ROUND/NEEDS_HUMAN JSON written pre-launch) is hashed and sealed as
+   * the honest partial face, but it never counts as a spoken verdict (A2). */
   #dead(r: Receipt | null): boolean {
-    return r === null || r.facts.timedOut;
+    return r === null || !r.facts.ok;
+  }
+
+  /** Consumability predicate (member phases): a death is LOST only when there is
+   * nothing to consume — no receipt, or zero bytes on disk. Bytes that were
+   * written are hashed into the record and sealed by close(), so a partial is
+   * as verifiable as a full artifact; cause (timeout vs crash) does not decide,
+   * presence does. Judge phase keeps #dead (verdict grammar is all-or-nothing;
+   * its interim seed is the designed partial face). */
+  #lost(r: Receipt | null): boolean {
+    if (r === null) return true;
+    const art = this.#record.artifacts.find((a) => a.relPath === r.rel);
+    return art === undefined || art.bytes === 0;
   }
 
   #terminalFor(roundLabel: string, receipts: (Receipt | null)[]): TerminalState {
@@ -328,7 +353,7 @@ class Protocol {
     let judge: JudgeRound | null = null;
     let charges: string[] = [];
 
-    if (this.#dead(ev)) return await this.close(this.#terminalFor("evidence", [ev ?? null]), null);
+    if (this.#lost(ev)) return await this.close(this.#terminalFor("evidence", [ev ?? null]), null);
 
     for (let round = 1; round <= cfg.maxRounds; round++) {
       this.#record.rounds = round;
@@ -338,7 +363,7 @@ class Protocol {
         this.#phase("pro", round, "draft", proPrompt(cfg, round, this.#abs(proRel), charges), this.#model("pro")),
         this.#phase("con", round, "draft", conPrompt(cfg, round, this.#abs(conRel), charges), this.#model("con")),
       ]);
-      if (drafts.some((d) => this.#dead(d))) {
+      if (drafts.some((d) => this.#lost(d))) {
         return await this.close(this.#terminalFor(`round ${String(round)} drafts`, drafts), judge);
       }
 
@@ -346,7 +371,7 @@ class Protocol {
         this.#phase("pro", round, "rebuttal", rebuttalPrompt(cfg, "pro", round, this.#abs(conRel), this.#abs(artifactRel("pro", round, "rebuttal"))), this.#model("pro")),
         this.#phase("con", round, "rebuttal", rebuttalPrompt(cfg, "con", round, this.#abs(proRel), this.#abs(artifactRel("con", round, "rebuttal"))), this.#model("con")),
       ]);
-      if (rebs.some((d) => this.#dead(d))) {
+      if (rebs.some((d) => this.#lost(d))) {
         return await this.close(this.#terminalFor(`round ${String(round)} cross-critique`, rebs), judge);
       }
 

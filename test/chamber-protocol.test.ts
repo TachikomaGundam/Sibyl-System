@@ -248,6 +248,44 @@ test("A2 mechanism: judge killed mid-phase → MEMBER_LOST, partials kept, voice
   assert.match(voice.rationale.join(" "), /judge round 1/);
 });
 
+// SimpleCut failure 2026-11-19 class: a member timeout WITH bytes must not
+// execute the completed roles — the partial is hashed+sealed, so the chamber
+// consumes it and the judge still speaks. Zero-byte timeout stays fail-closed.
+test("member draft timeout WITH partial bytes → partial consumed, judge speaks, gap discloses", async (t) => {
+  const { dir, cfgBase } = await fixture("partial");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lane = stubLane(async (role, _msg, rel) => {
+    const abs = join(dir, "run", rel);
+    await mkdir(join(abs, ".."), { recursive: true });
+    if (role === "con" && rel === artifactRel("con", 1, "draft")) {
+      await writeFile(abs, "partial con case: two of five points written", "utf8");
+      return timeout();
+    }
+    await writeFile(abs, DEFAULT_CONTENT(role, rel) ?? "", "utf8");
+    return ok();
+  });
+  const res = await runChamber({ ...cfgBase, lane });
+  assert.equal(res.terminal, "CONVERGED", "one timed-out partial does not kill the run — judging proceeds");
+  assert.ok(res.gaps.some((g) => /con round 1 \(draft\): timeout; artifact PARTIAL kept — CONSUMED downstream/.test(g)), res.gaps.join(" | "));
+  const conArt = res.record.artifacts.find((a) => a.role === "con" && a.round === 1 && a.phase === "draft");
+  assert.ok(conArt !== undefined && conArt.timedOut && conArt.bytes > 0, "partial recorded with its process facts");
+  assert.match(res.record.notes ?? "", /PARTIAL kept — CONSUMED/, "disclosure rides the run record face");
+});
+
+test("member draft timeout with ZERO bytes stays fail-closed (MEMBER_LOST)", async (t) => {
+  const { dir, cfgBase } = await fixture("zerobyte");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lane = stubLane(async (role, _msg, rel) => {
+    const abs = join(dir, "run", rel);
+    await mkdir(join(abs, ".."), { recursive: true });
+    if (role === "con" && rel === artifactRel("con", 1, "draft")) return timeout(); // no bytes at all
+    await writeFile(abs, DEFAULT_CONTENT(role, rel) ?? "", "utf8");
+    return ok();
+  });
+  const res = await runChamber({ ...cfgBase, lane });
+  assert.equal(res.terminal, "MEMBER_LOST", "zero-byte death remains refusal, unchanged");
+});
+
 test("judge timeout with PARTIAL artifact → TIMEOUT terminal, partial hashed into record", async (t) => {
   const { dir, cfgBase } = await fixture("tmo");
   t.after(() => rm(dir, { recursive: true, force: true }));

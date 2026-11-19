@@ -425,3 +425,33 @@ test("W6 status CLI: ledger silence + staged-only dir => DEAD-WITHOUT-RECORD lin
   assert.match(out, /DEAD-WITHOUT-RECORD/);
   assert.doesNotMatch(out, /no chamber runs recorded/);
 });
+
+// wait door (SimpleCut failure 2026-11-19): the caller had to poll by hand; the
+// door is now a blocking command with exit codes that mean what they say.
+test("wait exits 0 on a CONVERGED face and 3 when no face lands in the window", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "sibyl-wait-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const runId = "sibyl-21000101T000000Z-wait";
+  const runDir = join(dir, `sibyl-run-${runId}`);
+  await mkdir(runDir, { recursive: true });
+  await writeFile(join(runDir, "run-record.json"), JSON.stringify({ runId, terminal: "CONVERGED", notes: "ok" }), "utf8");
+  const cliPath = new URL("../src/cli.ts", import.meta.url).pathname;
+  const hooks = new URL("../tools/register-ts.mjs", import.meta.url).pathname;
+  const runWait = async (args: string[]) => {
+    const { spawn } = await import("node:child_process");
+    return new Promise<{ code: number | null; out: string }>((res, rej) => {
+      const child = spawn(process.execPath, ["--import", hooks, cliPath, "wait", ...args], { stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      child.stdout.on("data", (b: Buffer) => { out += b.toString(); });
+      child.stderr.on("data", (b: Buffer) => { out += b.toString(); });
+      child.on("error", rej);
+      child.on("close", (code) => res({ code, out }));
+    });
+  };
+  const spoken = await runWait([runDir]);
+  assert.equal(spoken.code, 0, spoken.out);
+  assert.match(spoken.out, /terminal=CONVERGED/);
+  const missing = await runWait([join(dir, "sibyl-run-sibyl-21000101T000000Z-none"), "--timeout-ms", "300", "--poll-ms", "100"]);
+  assert.equal(missing.code, 3, missing.out);
+  assert.match(missing.out, /no terminal face/);
+});

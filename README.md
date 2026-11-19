@@ -93,6 +93,7 @@ Laws and mechanism: https://github.com/TachikomaGundam/Sibyl-System/tree/main/do
 sibyl-chamber run --target doc.md --goal "Is this sound?" --model your-provider/your-model
 sibyl-chamber status --tail 5
 sibyl-chamber spotcheck <runDir|runId>
+sibyl-chamber wait <runDir|runId> [--timeout-ms n]   # block until the terminal face lands
 sibyl-chamber kill <runDir> <role>
 sibyl-chamber run --target - --goal "Evaluate candidate behavior" --profile exam --model your-provider/your-model --scenario scenarios/<id>.json
 ```

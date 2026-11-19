@@ -57,7 +57,7 @@ export type ReviewArgs = {
   maxRounds?: number | undefined;
 };
 
-export type LaunchReceipt = { runId: string; runDir: string; statusCmd: string; spotcheck: string };
+export type LaunchReceipt = { runId: string; runDir: string; statusCmd: string; waitCmd: string; spotcheck: string };
 
 /** Build + detached-spawn the chamber run; NO verdict here — only the door. */
 export async function reviewExecute(
@@ -142,6 +142,7 @@ export async function reviewExecute(
       runId,
       runDir,
       statusCmd: `${cmd.bin} ${cmd.args.join(" ")} status --run-id ${runId}`,
+      waitCmd: `${cmd.bin} ${cmd.args.join(" ")} wait ${runId}`,
       spotcheck: `cd ${runDir} && sha256sum -c CHECKSUMS.txt`,
     };
     return [
@@ -149,6 +150,7 @@ export async function reviewExecute(
       `  run:      ${receipt.runId}`,
       `  dir:      ${receipt.runDir}`,
       `  status:   ${receipt.statusCmd}`,
+      `  wait:     ${receipt.waitCmd} (blocking; exit 0=spoken, 1=dead/fail-closed, 3=no face in window)`,
       `  voice at: ${join(runDir, "run-record.json")} + chamber-ledger.jsonl (append-only)`,
       `  verify:   ${receipt.spotcheck}`,
       `  ${rulesLabel(instrumentFace())} (the runner records its own full face into the run record)`,

@@ -489,6 +489,46 @@ export async function main(argv: readonly string[]): Promise<number> {
     console.log(spotcheckCommand(runDir));
     return 0;
   }
+  if (cmd === "wait") {
+    const arg = rest[0];
+    if (arg === undefined) return usage();
+    const runDir = arg.startsWith("/") ? arg : join("/tmp", `sibyl-run-${arg}`);
+    const flagNum = (name: string, dflt: number): number => {
+      const v = flags[name];
+      const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : Number.NaN;
+      return Number.isFinite(n) && n > 0 ? n : dflt;
+    };
+    // Bounded wait (SimpleCut failure 2026-11-19, interface gap): the launch
+    // receipt says "poll me" but nothing bounded the poll. Default 45min >
+    // worst normal path (20min deadline + 15min grace); fail-closed: a face
+    // that never lands exits named, it never waits forever.
+    const timeoutMs = flagNum("timeout-ms", 2_700_000);
+    const pollMs = flagNum("poll-ms", 2000);
+    const deadline = Date.now() + timeoutMs;
+    const faceOf = async (): Promise<Record<string, unknown> | null> => {
+      try {
+        return JSON.parse(await readFile(join(runDir, "run-record.json"), "utf8")) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    };
+    for (;;) {
+      const face = await faceOf();
+      const term = typeof face?.["terminal"] === "string" ? face["terminal"] : "";
+      if (term !== "" && term !== "running") {
+        console.log(`terminal=${term} run-dir=${runDir}`);
+        const notes = typeof face?.["notes"] === "string" && face["notes"].length > 0 ? face["notes"] : "(none)";
+        console.log(`notes=${notes}`);
+        console.log(spotcheckCommand(runDir));
+        return term === "CONVERGED" || term === "NEEDS_ROUND" ? 0 : 1;
+      }
+      if (Date.now() >= deadline) {
+        console.log(`wait timed out after ${String(timeoutMs)} ms — no terminal face yet (run may still be in flight; see status) run-dir=${runDir}`);
+        return 3;
+      }
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+  }
   if (cmd === "kill") {
     const [runDir, role] = rest;
     if (runDir === undefined || role === undefined) return usage();
@@ -585,6 +625,7 @@ function usage(): number {
       "                     [--kill-role <r> --kill-after <ms>] [--opencode-bin <path> --config-source <jsonc>]\n" +
       "       sibyl-chamber status [--run-id <id>] [--tail n]\n" +
       "       sibyl-chamber spotcheck <runDir|runId>\n" +
+      "       sibyl-chamber wait <runDir|runId> [--timeout-ms n] [--poll-ms n]\n" +
       "       sibyl-chamber kill <runDir> <role>",
   );
   return 2;
