@@ -238,7 +238,8 @@ test("A2 mechanism: judge killed mid-phase → MEMBER_LOST, partials kept, voice
   );
   const res = await runChamber({ ...cfgBase, lane, killInjection: { role: "judge", afterMs: 1 } });
   assert.equal(res.terminal, "MEMBER_LOST");
-  assert.deepEqual(lane.killed, ["judge"], "kill-injection timer called lane.kill on the judge pgid path");
+  assert.equal(lane.killed[0], "judge", "kill-injection timer called lane.kill on the judge pgid path first");
+  assert.deepEqual([...lane.killed].sort(), ["con", "evidence", "judge", "judge", "pro"], "injection kill, then the close() orphan sweep over every role (slice-2 law: no survivor outlives the terminal transition)");
   assert.equal(res.record.artifacts.length, 6, "five clash receipts survive AND the judge's interim seed is recorded (parseable partial, L5)");
   const jDead = res.record.artifacts.find((a) => a.role === "judge");
   assert.equal(jDead?.signal, "SIGKILL", "the dead judge's receipt carries its process fact, not a clean exit");
@@ -399,4 +400,28 @@ test("voice independence leg: a record without the leg (pre-W1 shape) self-marks
   const res = await runChamber({ ...cfgBase, lane });
   assert.equal(res.record.independence, undefined);
   assert.match(buildVoice(res).independence, /^MISSING-PRE-W1/);
+});
+
+/* ── slice-2 blackboard (PROGRESS.jsonl): telemetry DATA face, closed enum ── */
+
+test("slice-2 board: PROGRESS.jsonl carries run-start, every phase start/end, run-end; reaps count survivors", async (t) => {
+  const { dir, cfgBase } = await fixture("board");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lane = stubLane(writer(dir, DEFAULT_CONTENT));
+  await runChamber({ ...cfgBase, lane });
+  const rows = (await readFile(join(dir, "run", "PROGRESS.jsonl"), "utf8"))
+    .split("\n")
+    .filter((l) => l.trim().length > 0)
+    .map((l) => JSON.parse(l) as Record<string, unknown>);
+  assert.equal(rows[0]?.["ev"], "run-start", "board opens with the run birth");
+  assert.equal(rows[rows.length - 1]?.["ev"], "run-end");
+  assert.equal(rows[rows.length - 1]?.["terminal"], "CONVERGED");
+  const starts = rows.filter((r) => r["ev"] === "phase-start").length;
+  const ends = rows.filter((r) => r["ev"] === "phase-end").length;
+  assert.equal(starts, lane.launches, "one phase-start per launch");
+  assert.equal(ends, lane.launches, "one phase-end per launch");
+  assert.ok(rows.some((r) => r["ev"] === "phase-start" && r["role"] === "judge" && r["kind"] === "verdict"), "judge phase is visible while it runs");
+  // stub lane reports every sweep kill as a survivor (real lane refuses dead
+  // roles with no pidfile) — the board must have reaped exactly those:
+  assert.equal(rows.filter((r) => r["ev"] === "orphan-reap").length, 4);
 });

@@ -558,3 +558,41 @@ test("E3 seal-on-abort: birth face sealed NEEDS_HUMAN + named reason; sealed fac
   const kept = JSON.parse(await readFile(join(runDir, "run-record.json"), "utf8")) as Record<string, unknown>;
   assert.equal(kept.terminal, "CONVERGED", "a real terminal face always wins over the seal");
 });
+
+/* ── slice-2 sole read face: run-progress.mjs chambers section ── */
+
+test("sole read face: run-progress renders live phase from the board, terminal faces, and named degradation", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "sibyl-reader-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, "runs");
+  // live run: face without terminal, open judge phase on the board, dead pid
+  const live = join(root, "sibyl-run-sibyl-21000101T000000Z-live");
+  await mkdir(join(live, "pids"), { recursive: true });
+  await writeFile(join(live, "run-record.json"), JSON.stringify({ runId: "sibyl-21000101T000000Z-live", terminal: null, goal: "watch me", birth: { pid: 999999, cwd: "/repo/x", at: "2100-01-01T00:00:00Z" } }), "utf8");
+  await writeFile(join(live, "PROGRESS.jsonl"), [
+    JSON.stringify({ at: "x", ev: "run-start", runId: "sibyl-21000101T000000Z-live", pid: 999999 }),
+    JSON.stringify({ at: "x", ev: "phase-start", role: "judge", round: 1, kind: "verdict", launch: 6 }),
+  ].join("\n") + "\n", "utf8");
+  await writeFile(join(live, "pids", "judge.pid"), "999999\n", "utf8");
+  // sealed run (pre-board wheel): terminal face, no board file
+  const done = join(root, "sibyl-run-sibyl-21000101T000000Z-done");
+  await mkdir(done, { recursive: true });
+  await writeFile(join(done, "run-record.json"), JSON.stringify({ runId: "sibyl-21000101T000000Z-done", terminal: "CONVERGED", goal: "sealed" }), "utf8");
+  const state = join(dir, "runs.json");
+  await writeFile(state, "[]", "utf8");
+  const shim = new URL("../scripts/chambers-now.mjs", import.meta.url).pathname;
+  const out = await new Promise<string>((res, rej) => {
+    const child = spawn(process.execPath, [shim, root], { env: { ...process.env, SIBYL_STATE_FILE: state }, stdio: ["ignore", "pipe", "pipe"] });
+    let buf = "";
+    child.stdout.on("data", (b: Buffer) => { buf += b.toString(); });
+    child.stderr.on("data", (b: Buffer) => { buf += b.toString(); });
+    child.on("error", rej);
+    child.on("close", () => res(buf));
+  });
+  assert.match(out, /phase=judge round 1 verdict/, "open board phase surfaces as CURRENT step");
+  assert.match(out, /☠ DEAD-WITHOUT-TERMINAL-FACE/, "no pid alive + no terminal = named death, not a shrug");
+  assert.match(out, /terminal=CONVERGED/, "sealed face renders");
+  assert.match(out, /pre-board wheel/, "old wheels degrade by name");
+  assert.match(out, /from=\/repo\/x|from=\[face predates birth-wheel\]/, "attribution from the face itself");
+});

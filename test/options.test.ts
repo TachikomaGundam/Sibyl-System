@@ -211,3 +211,13 @@ test("lane.examMaskDirs: default [], accepts arrays, rejects non-string entries 
   const bad = parseOptions({ lane: { examMaskDirs: ["/ok", 7] } });
   assert.ok(!bad.ok, "non-string mask entry must be a named config error, never a silent drop");
 });
+
+// TIMEOUT-LADDER law (verdict 152a lock, slice-2): a single role launch must
+// die before the wait door stops listening. Defaults pass (35min < 45min).
+test("options: TIMEOUT-LADDER law refuses configs whose role launch outlives the wait door", () => {
+  const bad = parseOptions({ lane: { roleTimeoutMs: 7_200_000, roleSalvageGraceMs: 1_000_000 } });
+  assert.equal(bad.ok, false, "90min role deadline inside a 45min door must not parse");
+  if (!bad.ok) assert.ok(bad.errors.some((e) => e.includes("TIMEOUT-LADDER")), bad.errors.join(" | "));
+  const good = parseOptions({ lane: { roleTimeoutMs: 1_200_000, roleSalvageGraceMs: 900_000 } });
+  assert.equal(good.ok, true, good.ok ? "" : good.errors.join(" | "));
+});

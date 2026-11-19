@@ -14,8 +14,27 @@
 // the run record. Seat/draw/pool-policy failures close the run with ZERO
 // launches (E2/E4 are start-line laws).
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
+/**
+ * PROGRESS.jsonl — the chamber's blackboard (slice-2, design pillar 1, owner
+ * order 2026-11-19 "let the human see which step each chamber is at").
+ * Closed-enum append-only TELEMETRY: run-start / phase-start / phase-end /
+ * orphan-reap / run-end. It is DATA, never evidence: verdicts, checksums and
+ * the ledger never reference it; losing it loses visibility, never truth.
+ * Sole write face = this module; sole read face = scripts/run-progress.mjs.
+ */
+export const PROGRESS_BOARD_FILE = "PROGRESS.jsonl";
+
+async function appendProgress(runDir: string, ev: Record<string, unknown>): Promise<void> {
+  try {
+    await appendFile(join(runDir, PROGRESS_BOARD_FILE), `${JSON.stringify({ at: new Date().toISOString(), ...ev })}\n`, "utf8");
+  } catch (e) {
+    // telemetry never breaks a run; the loss itself goes to the runner stream.
+    console.error(`progress board append failed (telemetry only): ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
 
 import { drawJudge, policyAllows, resolveSeat, type SeatPolicy, type SeatPool } from "../lane/seating.ts";
 import { extractVerdictJson } from "../verdict/index.ts";
@@ -233,6 +252,15 @@ class Protocol {
   }
 
   async close(terminal: TerminalState, judge: JudgeRound | null): Promise<ChamberResult> {
+    // orphan reap (slice-2, verdict lock): every legitimate launch is over at
+    // close — any surviving role process group is an orphan by definition and
+    // is reaped through the lane's pidfile-only kill BEFORE sealing. Reaped
+    // survivors get a board row; never silent, never a fresh-work casualty.
+    for (const role of CHAMBER_ROLES) {
+      const killed = await this.#cfg.lane.kill(role).catch(() => ({ ok: false }));
+      if (killed.ok) await appendProgress(this.#cfg.runDir, { ev: "orphan-reap", role });
+    }
+    await appendProgress(this.#cfg.runDir, { ev: "run-end", terminal });
     const notes = [this.#record.notes ?? "", ...this.#gaps].filter((s) => s.length > 0).join(" | ");
     const record: ChamberRecord = { ...this.#record, terminal };
     if (notes.length > 0) record.notes = notes;
@@ -263,6 +291,9 @@ class Protocol {
         void cfg.lane.kill(inject.role);
       }, inject.afterMs);
     }
+    // board: announce the launch BEFORE it happens — a reader watching the
+    // board sees the phase as in-flight even if the launch never returns.
+    await appendProgress(cfg.runDir, { ev: "phase-start", role, round, kind, launch: this.#launchCount });
     const facts = await cfg.lane.launch({ role, title, modelId, message: prompt, launchId: `r${String(round)}-${kind}` });
     if (facts.salvagedMs !== undefined) {
       this.#gaps.push(`${role} round ${String(round)} (${kind}): SALVAGED — completed ${String(facts.salvagedMs)}ms past its deadline within grace (work kept; a hung role would still die at grace end, timeout semantics unchanged)`);
@@ -282,6 +313,17 @@ class Protocol {
         timedOut: facts.timedOut,
       });
     }
+    // board: one phase-end row per launch, BEFORE the branching — every
+    // return path below is covered by this single emit.
+    await appendProgress(cfg.runDir, {
+      ev: "phase-end",
+      role,
+      round,
+      kind,
+      outcome: facts.ok ? (text.trim().length > 0 ? "ok" : "alive-no-artifact") : facts.timedOut ? "timeout" : "died",
+      bytes: Buffer.byteLength(text, "utf8"),
+      timedOut: facts.timedOut,
+    });
     if (!facts.ok) {
       const why = facts.timedOut ? "timeout" : `rc=${String(facts.rc)} signal=${String(facts.signal)}`;
       const hasBytes = text.trim().length > 0;
@@ -497,5 +539,6 @@ async function startRecord(cfg: ChamberConfig, roster: RosterRef[], drawCommit: 
   if (prov !== undefined) base.provenance = prov;
   const first = await finalizeRecord(base);
   if (!first.ok) throw new Error(`START record refused: ${first.drift.join("; ")}`);
+  await appendProgress(cfg.runDir, { ev: "run-start", runId: cfg.runId, pid: process.pid });
   return first.record;
 }

@@ -33,7 +33,7 @@ import { startCredentialProxy, type CredentialProxy, type RoleProxyConfig } from
 import { parseScenario, type ScenarioSpec } from "./exam/scenario.ts";
 import { runExamScenario, type CandidateDriver, type ExamResult } from "./exam/runner.ts";
 import { runBell } from "./exam/bell.ts";
-import { DEFAULT_ROLE_SALVAGE_GRACE_MS, DEFAULT_ROLE_TIMEOUT_MS, parseOptions, type CredentialProxyConfig, type PluginOptions } from "./options.ts";
+import { DEFAULT_ROLE_SALVAGE_GRACE_MS, DEFAULT_ROLE_TIMEOUT_MS, parseOptions, WAIT_DOOR_MS, type CredentialProxyConfig, type PluginOptions } from "./options.ts";
 
 export type CliFlags = Record<string, string | boolean | readonly string[]>;
 
@@ -556,7 +556,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     // receipt says "poll me" but nothing bounded the poll. Default 45min >
     // worst normal path (20min deadline + 15min grace); fail-closed: a face
     // that never lands exits named, it never waits forever.
-    const timeoutMs = flagNum("timeout-ms", 2_700_000);
+    const timeoutMs = flagNum("timeout-ms", WAIT_DOOR_MS);
     const pollMs = flagNum("poll-ms", 2000);
     const deadline = Date.now() + timeoutMs;
     const faceOf = async (): Promise<Record<string, unknown> | null> => {

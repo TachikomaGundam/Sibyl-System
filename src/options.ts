@@ -36,6 +36,11 @@ export const DEFAULT_ROLE_TIMEOUT_MS = 1_200_000;
  * budget to finish, so work that provably completes is never discarded. Grace exhausted
  * still SIGKILLs and reports timedOut=true - fail-closed unchanged, quorum unchanged. */
 export const DEFAULT_ROLE_SALVAGE_GRACE_MS = 900_000;
+/** Timeout-ladder law (verdict 152a): the wait door's default window. A single
+ * role launch (deadline + salvage grace) MUST die before the door stops
+ * listening; parseOptions refuses configs that violate the ladder, and the
+ * CLI wait door takes this as its default — ONE source for the number. */
+export const WAIT_DOOR_MS = 2_700_000;
 
 /** One model-pool entry: a concrete provider/model pair. */
 export const modelSlotSchema = z.object({
@@ -179,6 +184,14 @@ export const pluginOptionsSchema = z
       /** Exam venue: absolute dirs tmpfs-masked from the candidate (grader files,
        * other runs). Empty = venue runs unsandboxed and SAYS SO on the voice face. */
       examMaskDirs: z.array(z.string().min(2)).default([]),
+    })
+    .superRefine((lane, ctx) => {
+      if (lane.roleTimeoutMs + lane.roleSalvageGraceMs > WAIT_DOOR_MS) {
+        ctx.addIssue({
+          code: "custom",
+          message: `TIMEOUT-LADDER law: roleTimeoutMs(${String(lane.roleTimeoutMs)}) + roleSalvageGraceMs(${String(lane.roleSalvageGraceMs)}) must be <= WAIT_DOOR_MS(${String(WAIT_DOOR_MS)}) — a single role launch must die before the wait door stops listening`,
+        });
+      }
     })
     .prefault({}),
   /** v1.1 E4/F1: seats only from allowed model-id prefixes; deny at launch. */
