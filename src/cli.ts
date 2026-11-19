@@ -18,14 +18,14 @@
 
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { access, copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync, openSync, closeSync } from "node:fs";
+import { access, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { mkdirPrivate } from "./fsperm.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { compactIso, isIndependenceShape, type IndependenceRef } from "./state/record.ts";
 import { instrumentFace } from "./instrument.ts";
-import { DEFAULT_CHAMBER_LEDGER, listChecksumTargets, loadLedger, spotcheckCommand, writeChecksums, type ChamberRecord } from "./state/chamber.ts";
+import { DEFAULT_CHAMBER_LEDGER, listChecksumTargets, loadLedger, probeProvenance, RECORD_FILE, spotcheckCommand, writeChecksums, type ChamberRecord } from "./state/chamber.ts";
 import { buildVoice, renderVoice } from "./chamber/synthesis.ts";
 import { runChamber, type ChamberConfig, type ChamberRole, type Lane, type LaunchFacts } from "./chamber/protocol.ts";
 import { launchRole, collectSessionDb, killRole, type LaneConfig } from "./lane/isolated.ts";
@@ -214,7 +214,23 @@ export async function resolveRun(flags: CliFlags): Promise<{ ok: true; run: Reso
         ? "launch-context exists but is not valid JSON"
         : "no launch-context staged in the run dir";
   }
+  // E2 detach handoff (defect 2026-11-19: --detach respawn RE-MINTED a second
+  // runId — same-second PAIRS of dirs, one always empty). A --run-id matching
+  // OUR OWN staged detach-handoff.json (private dir, written by the detaching
+  // parent CLI) is legitimate: the child inherits the parent's identity. This
+  // is NOT a launch-context and claims nothing — the independence leg stays
+  // the named UNVERIFIABLE bare path below. Mismatched/forged ids still fail
+  // the F-W1b refusal unchanged.
+  let handoffOk = false;
   if (flagRunId !== null && contextProblem !== null) {
+    try {
+      const ho = JSON.parse(await readFile(join(runDir, "detach-handoff.json"), "utf8")) as Record<string, unknown>;
+      handoffOk = ho["runId"] === flagRunId && typeof ho["by"] === "number";
+    } catch {
+      /* no handoff: refusal stands */
+    }
+  }
+  if (flagRunId !== null && contextProblem !== null && !handoffOk) {
     const refusal = {
       kind: "refused-launch",
       runId: flagRunId,
@@ -256,8 +272,10 @@ export async function resolveRun(flags: CliFlags): Promise<{ ok: true; run: Reso
   }
 
   let targetPath = targetRaw;
+  let targetProvenance: Awaited<ReturnType<typeof probeProvenance>> = null;
   if (targetRaw !== "-") {
     const abs = isAbsolute(targetRaw) ? targetRaw : resolve(process.cwd(), targetRaw);
+    targetProvenance = await probeProvenance(abs); // pins the ORIGINAL, not the copy
     targetPath = join(runDir, "target", basename(abs));
     await mkdir(dirname(targetPath), { recursive: true });
     try {
@@ -265,6 +283,42 @@ export async function resolveRun(flags: CliFlags): Promise<{ ok: true; run: Reso
     } catch (e) {
       return failAfterRun(`--target unreadable: ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+
+  // E1 BIRTH FACE (defect 2026-11-19: pre-start crashes left same-second PAIRS
+  // of empty dirs — no face, no attribution). The moment this directory exists
+  // under our runId, it carries a named, clocked, pid+provenance-attributed
+  // face. Raw JSON pre-ledger (serial fixed at 1, no ledger row yet);
+  // startRecord replaces it at chamber start and carries provenance forward.
+  // NEVER overwrites an existing face (tool-staged faces and detach-child
+  // re-entry keep theirs).
+  const facePath = join(runDir, RECORD_FILE);
+  if (!existsSync(facePath)) {
+    const profileFace = flags["profile"] === "exam" ? "exam" : "review";
+    const prov = targetProvenance;
+    const birth: Record<string, unknown> = {
+      schema: 1,
+      runId,
+      serial: 1,
+      profile: profileFace,
+      goal,
+      target: targetPath,
+      runDir,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      terminal: null,
+      birth: { pid: process.pid, cwd: process.cwd(), at: now.toISOString() },
+      roster: [],
+      judgePool: judgePoolIds,
+      seed,
+      drawCommit: "0".repeat(64),
+      judgeModelId: "",
+      rounds: 0,
+      artifacts: [],
+      evidenceRows: 0,
+    };
+    if (prov !== null) birth["provenance"] = prov;
+    await writeFile(facePath, `${JSON.stringify(birth, null, 2)}\n`, "utf8");
   }
 
   const profile = typeof flags["profile"] === "string" ? flags["profile"] : "review";
@@ -544,12 +598,38 @@ export async function main(argv: readonly string[]): Promise<number> {
     }
     const run = resolved.run;
     if (flags["detach"] === true) {
-      const child = spawn(process.execPath, [...process.argv.slice(1)].filter((a) => a !== "--detach"), {
+      // E2: stage the identity handoff BEFORE spawning (the child reads it at
+      // resolve time) and pin the identity on the child's argv — the child
+      // inherits THIS runId; no second mint, no empty pair-directory.
+      await writeFile(
+        join(run.runDir, "detach-handoff.json"),
+        `${JSON.stringify({ runId: run.runId, at: new Date().toISOString(), by: process.pid }, null, 2)}\n`,
+        "utf8",
+      );
+      const childArgv: string[] = [];
+      for (let i = 0; i < process.argv.slice(1).length; i++) {
+        const a = process.argv.slice(1)[i] as string;
+        if (a === "--detach") continue;
+        if (a === "--run-id") { i++; continue; } // drop flag AND its value (re-pinned below)
+        if (a.startsWith("--run-id=")) continue;
+        childArgv.push(a);
+      }
+      // the detached child's streams went to /dev/null: a dying child was
+      // invisible (debug hostility, incident 2026-11-19). Land them in the
+      // private run dir instead — bounded by the dir's own lifecycle (gc).
+      const childLog = openSync(join(run.runDir, "runner-stdio.log"), "a");
+      // THE pair-kill root cause (found 2026-11-20 via runner-stdio.log):
+      // node STRIPS --import and other flags from process.argv — they live in
+      // process.execArgv. Rebuilding the child from argv alone dropped the TS
+      // loader in the src layout: grandchild died ERR_UNKNOWN_FILE_EXTENSION
+      // ".ts" at /dev/null stderr, leaving the pair-dir. Inherit execArgv.
+      const child = spawn(process.execPath, [...process.execArgv, ...childArgv, "--run-id", run.runId], {
         cwd: process.cwd(),
         detached: true,
-        stdio: "ignore",
+        stdio: ["ignore", childLog, childLog],
       });
       child.unref();
+      await closeSync(childLog);
       console.log(`SIBYL chamber detached: run ${run.runId}\n  dir: ${run.runDir}\n  status: node src/cli.ts status --run-id ${run.runId}\n  voice will land in the run record; ledger stays append-only`);
       return 0;
     }
@@ -565,16 +645,39 @@ export async function main(argv: readonly string[]): Promise<number> {
         });
         if (!started.ok) {
           console.error(`sibyl-chamber: credential proxy refused: ${started.error}`);
+          await sealAborted(run.runDir, `credential proxy refused: ${started.error}`);
           return 2;
         }
         proxy = started.proxy;
       }
-      return await executeRun(run, proxy, flags);
+      try {
+        return await executeRun(run, proxy, flags);
+      } catch (e) {
+        // E3 seal-on-abort: an interrupted runner must never leave a faceless
+        // (or birth-only) directory — seal NEEDS_HUMAN + named reason.
+        await sealAborted(run.runDir, e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+        throw e;
+      }
     } finally {
       if (proxy !== null) await proxy.close();
     }
   }
   return usage();
+}
+
+export async function sealAborted(runDir: string, reason: string): Promise<void> {
+  try {
+    const face = JSON.parse(await readFile(join(runDir, RECORD_FILE), "utf8")) as Record<string, unknown>;
+    if (face["terminal"] !== null && face["terminal"] !== undefined) return; // a real terminal always wins
+    face["terminal"] = "NEEDS_HUMAN";
+    face["updatedAt"] = new Date().toISOString();
+    face["notes"] = `ABORTED: ${reason}`.slice(0, 400);
+    const tmp = `${join(runDir, RECORD_FILE)}.${String(process.pid)}.aborted.tmp`;
+    await writeFile(tmp, `${JSON.stringify(face, null, 2)}\n`, "utf8");
+    await rename(tmp, join(runDir, RECORD_FILE));
+  } catch {
+    /* nothing sealable (no face / gone dir): the refusal files remain on disk */
+  }
 }
 
 async function executeRun(run: ResolvedRun, proxy: CredentialProxy | null, flags: CliFlags): Promise<number> {

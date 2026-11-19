@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { deadWithoutRecord, parseCliArgs, resolveRun, splitModelId, examVoice } from "../src/cli.ts";
+import { deadWithoutRecord, parseCliArgs, resolveRun, sealAborted, splitModelId, examVoice } from "../src/cli.ts";
 import { cliCommand, nodeBinary, reviewExecute } from "../src/tools/review.ts";
 import { parseOptions } from "../src/options.ts";
 import { RunStore } from "../src/state/index.ts";
@@ -454,4 +454,107 @@ test("wait exits 0 on a CONVERGED face and 3 when no face lands in the window", 
   const missing = await runWait([join(dir, "sibyl-run-sibyl-21000101T000000Z-none"), "--timeout-ms", "300", "--poll-ms", "100"]);
   assert.equal(missing.code, 3, missing.out);
   assert.match(missing.out, /no terminal face/);
+});
+
+/* ── slice-1 (owner "动工", verdict 152a locks): birth face + detach handoff + seal-on-abort ── */
+
+test("E1 birth face: resolveRun names/clocks/pids the dir BEFORE chamber start; provenance pins a git target", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "sibyl-birth-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { execFileSync } = await import("node:child_process");
+  const repo = join(dir, "repo");
+  await mkdir(repo, { recursive: true });
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "seed"]);
+  const target = join(repo, "artifact.md");
+  await writeFile(target, "# doc\n", "utf8");
+  execFileSync("git", ["-C", repo, "add", "artifact.md"]);
+  execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "add artifact"]);
+  const root = join(dir, "runs");
+
+  const r = await resolveRun({ target, goal: "g", "run-root": root });
+  assert.ok(r.ok, JSON.stringify(r));
+  if (!r.ok) return;
+  const face = JSON.parse(await readFile(join(r.run.runDir, "run-record.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(face.terminal, null, "birth face carries NO terminal — a live/abandoned run is honest about it");
+  assert.ok(Number(face.serial) >= 1);
+  const birth = face.birth as Record<string, unknown>;
+  assert.equal(typeof birth.pid, "number");
+  assert.ok(Number.isFinite(Date.parse(String(birth.at))));
+  const prov = face.provenance as Record<string, unknown>;
+  assert.equal(String(prov["repoPath"]), await (await import("node:fs/promises")).realpath(repo));
+  assert.match(String(prov["headSha"]), /^[0-9a-f]{40}$/);
+  assert.match(String(prov["targetSha256"]), /^[0-9a-f]{64}$/);
+});
+
+test("E2 detach handoff: respawn pins the PARENT runId — one dir, no same-second pair, no fake context", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "sibyl-handoff-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const target = join(dir, "art.md");
+  await writeFile(target, "body\n", "utf8");
+  const root = join(dir, "runs");
+  await mkdir(root, { recursive: true });
+  const cliPath = new URL("../src/cli.ts", import.meta.url).pathname;
+  const hooks = new URL("../tools/register-ts.mjs", import.meta.url).pathname;
+  const out = await new Promise<string>((res, rej) => {
+    const child = spawn(process.execPath, ["--import", hooks, cliPath, "run", "--target", target, "--goal", "g", "--run-root", root, "--detach"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let buf = "";
+    child.stdout.on("data", (b: Buffer) => { buf += b.toString(); });
+    child.stderr.on("data", (b: Buffer) => { buf += b.toString(); });
+    child.on("error", rej);
+    child.on("close", () => res(buf));
+  });
+  const m = /detached: run (sibyl-[0-9TZ-]+[0-9a-f]{4})/.exec(out);
+  assert.ok(m !== null, `detach receipt missing: ${out}`);
+  const printedId = m![1] as string;
+  const face = await (async () => {
+    for (let i = 0; i < 40; i++) {
+      try {
+        const f = JSON.parse(await readFile(join(root, `sibyl-run-${printedId}`, "run-record.json"), "utf8")) as Record<string, unknown>;
+        if (f.terminal !== null && f.terminal !== undefined) return f;
+      } catch { /* not yet */ }
+      await new Promise((r2) => setTimeout(r2, 500));
+    }
+    return null;
+  })();
+  assert.ok(face !== null, "the pinned run reaches a terminal face under the printed id");
+  assert.equal(face["runId"], printedId, "child inherited the parent's identity (no re-mint)");
+  const dirs = (await import("node:fs/promises")).readdir;
+  const siblings = await dirs(root);
+  assert.equal(siblings.length, 1, `exactly ONE run dir — pairs were the defect, got: ${siblings.join(",")}`);
+});
+
+test("E2 handoff is proof ONLY for its own id: mismatch still refuses (F-W1b intact)", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "sibyl-handoff-mis-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const target = join(dir, "art.md");
+  await writeFile(target, "x", "utf8");
+  const runId = "sibyl-TEST-handoff-mis";
+  const runDir = join(dir, `sibyl-run-${runId}`);
+  await mkdir(runDir, { recursive: true });
+  await writeFile(join(runDir, "detach-handoff.json"), JSON.stringify({ runId: "sibyl-SOMEONE-ELSE", at: new Date().toISOString(), by: 1 }), "utf8");
+  const r = await resolveRun({ target, goal: "g", "run-id": runId, "run-root": dir });
+  assert.ok(!r.ok);
+  assert.match(r.ok ? "" : r.error, /no launch-context staged/);
+});
+
+test("E3 seal-on-abort: birth face sealed NEEDS_HUMAN + named reason; sealed faces never rewritten; no face is a no-op", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "sibyl-seal-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const runDir = join(dir, "sibyl-run-sibyl-TEST-seal");
+  await mkdir(runDir, { recursive: true });
+  await sealAborted(runDir, "boom"); // no face yet: silent no-op
+  assert.ok(!existsSync(join(runDir, "run-record.json")));
+  await writeFile(join(runDir, "run-record.json"), JSON.stringify({ runId: "r", terminal: null, goal: "g" }), "utf8");
+  await sealAborted(runDir, "executeRun threw: Error: boom");
+  const face = JSON.parse(await readFile(join(runDir, "run-record.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(face.terminal, "NEEDS_HUMAN");
+  assert.match(String(face.notes), /^ABORTED: executeRun threw: Error: boom/);
+  await writeFile(join(runDir, "run-record.json"), JSON.stringify({ runId: "r", terminal: "CONVERGED" }), "utf8");
+  await sealAborted(runDir, "late noise");
+  const kept = JSON.parse(await readFile(join(runDir, "run-record.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(kept.terminal, "CONVERGED", "a real terminal face always wins over the seal");
 });

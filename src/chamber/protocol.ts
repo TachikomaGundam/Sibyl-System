@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { drawJudge, policyAllows, resolveSeat, type SeatPolicy, type SeatPool } from "../lane/seating.ts";
 import { extractVerdictJson } from "../verdict/index.ts";
 import type { ChamberRecord, RosterRef, TerminalState } from "../state/chamber.ts";
-import { finalizeRecord, sha256Text } from "../state/chamber.ts";
+import { finalizeRecord, probeProvenance, RECORD_FILE, sha256Text } from "../state/chamber.ts";
 import type { IndependenceRef, InstrumentRef } from "../state/record.ts";
 
 export type ChamberRole = "evidence" | "pro" | "con" | "judge";
@@ -483,6 +483,18 @@ async function startRecord(cfg: ChamberConfig, roster: RosterRef[], drawCommit: 
   };
   if (cfg.instrument !== undefined) base.instrument = cfg.instrument;
   if (cfg.independence !== undefined) base.independence = cfg.independence;
+  // provenance pin (verdict P0-0): the CLI birth face is authoritative (it
+  // saw the ORIGINAL target path); probe here only for library launches.
+  let prov: ChamberRecord["provenance"] | undefined;
+  const priorFace = await readFile(join(cfg.runDir, RECORD_FILE), "utf8").then((t) => JSON.parse(t) as Record<string, unknown>).catch(() => null);
+  if (priorFace !== null && typeof priorFace["provenance"] === "object" && priorFace["provenance"] !== null) {
+    const p = priorFace["provenance"] as Record<string, unknown>;
+    if (typeof p["repoPath"] === "string" && typeof p["headSha"] === "string" && typeof p["targetSha256"] === "string") {
+      prov = { repoPath: p["repoPath"], headSha: p["headSha"], targetSha256: p["targetSha256"] };
+    }
+  }
+  if (prov === undefined) prov = (await probeProvenance(cfg.targetPath)) ?? undefined;
+  if (prov !== undefined) base.provenance = prov;
   const first = await finalizeRecord(base);
   if (!first.ok) throw new Error(`START record refused: ${first.drift.join("; ")}`);
   return first.record;

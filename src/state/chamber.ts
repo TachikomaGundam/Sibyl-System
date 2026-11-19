@@ -16,6 +16,7 @@
 //     rewrites it after checksumming). spotcheckCommand() prints the one
 //     verification command a human pastes (A4).
 
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -78,6 +79,15 @@ export type RosterRef = {
 };
 
 export type ChamberRecord = {
+  /** optional canonical-source pin (verdict P0-0, run 152a): where the target
+   *  was born (git repo + HEAD + bytes hash) so verdicts cannot silently
+   *  travel on stale copies. Written at birth by the CLI, carried by
+   *  startRecord from the existing face; additive-optional, schema stays 1. */
+  provenance?: { repoPath: string; headSha: string; targetSha256: string };
+  /** birth stamp (E1, incident 2026-11-19): minted by the CLI resolver the
+   *  moment the run dir exists; replaced faces keep it only in the birth
+   *  face itself — its presence marks a face that predates chamber start. */
+  birth?: { pid: number; cwd: string; at: string };
   schema: number;
   runId: string;
   /** Ledger serial assigned at START append (C-06). */
@@ -121,6 +131,34 @@ export async function sha256File(
     return { ok: false, reason: `read failed (${code})` };
   }
   return { ok: true, sha256: createHash("sha256").update(buf).digest("hex"), bytes: buf.byteLength };
+}
+
+/**
+ * Canonical-source pin (verdict P0-0, run 152a): where did the target come
+ * from — git toplevel + HEAD + byte hash — so a chamber verdict can never
+ * travel on a stale copy unnoticed (DISPUTED /tmp/sb-full incident 2026-11-19).
+ * Best-effort: any failure (not a repo, unreadable, git absent) → null, the
+ * run proceeds unpinned; the ABSENCE is then visible in the face.
+ */
+export async function probeProvenance(targetPath: string): Promise<{ repoPath: string; headSha: string; targetSha256: string } | null> {
+  try {
+    const abs = resolve(targetPath);
+    const sha = await sha256File(abs);
+    if (!sha.ok) return null;
+    const git = (args: string[]): Promise<string> =>
+      new Promise((res, rej) => {
+        execFile("git", ["-C", dirname(abs), ...args], { timeout: 5000 }, (err, stdout) =>
+          err !== null ? rej(err) : res(stdout.trim()));
+      });
+    const [repoPath, headSha] = await Promise.all([
+      git(["rev-parse", "--show-toplevel"]),
+      git(["rev-parse", "HEAD"]),
+    ]);
+    if (repoPath === "" || !/^[0-9a-f]{40}$/.test(headSha)) return null;
+    return { repoPath, headSha, targetSha256: sha.sha256 };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -213,6 +251,12 @@ export function validateChamberRecord(raw: unknown): { ok: true; record: Chamber
   if (o["independence"] !== undefined && !isIndependenceShape(o["independence"])) {
     return { ok: false, reason: "independence must be {status: INDEPENDENT|NOT-INDEPENDENT|UNVERIFIABLE, convenerChain: string[], evidence: string} when present" };
   }
+  if (o["provenance"] !== undefined) {
+    const p = o["provenance"];
+    const okProv = typeof p === "object" && p !== null &&
+      ["repoPath", "headSha", "targetSha256"].every((k) => typeof (p as Record<string, unknown>)[k] === "string");
+    if (!okProv) return { ok: false, reason: "provenance must be {repoPath,headSha,targetSha256: string} when present" };
+  }
   const record: ChamberRecord = {
     schema: RECORD_SCHEMA,
     runId: o["runId"],
@@ -236,6 +280,10 @@ export function validateChamberRecord(raw: unknown): { ok: true; record: Chamber
   if (typeof o["notes"] === "string") record.notes = o["notes"];
   if (o["instrument"] !== undefined) record.instrument = rebuildInstrument(o["instrument"] as InstrumentRef);
   if (o["independence"] !== undefined) record.independence = rebuildIndependence(o["independence"] as IndependenceRef);
+  if (o["provenance"] !== undefined) {
+    const p = o["provenance"] as Record<string, string>;
+    record.provenance = { repoPath: p["repoPath"] ?? "", headSha: p["headSha"] ?? "", targetSha256: p["targetSha256"] ?? "" };
+  }
   return { ok: true, record };
 }
 
