@@ -251,7 +251,10 @@ test("A2 mechanism: judge killed mid-phase → MEMBER_LOST, partials kept, voice
 
 // SimpleCut failure 2026-11-19 class: a member timeout WITH bytes must not
 // execute the completed roles — the partial is hashed+sealed, so the chamber
-// consumes it and the judge still speaks. Zero-byte timeout stays fail-closed.
+// consumes it and the judge still speaks. Zero-byte absence is the NAMED-VACANCY
+// class (slice-5): the drawn judge advances once and the run floors at
+// NEEDS_HUMAN — see the vacancy tests below (old all-or-nothing MEMBER_LOST
+// stands only out of quota).
 test("member draft timeout WITH partial bytes → partial consumed, judge speaks, gap discloses", async (t) => {
   const { dir, cfgBase } = await fixture("partial");
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -273,8 +276,10 @@ test("member draft timeout WITH partial bytes → partial consumed, judge speaks
   assert.match(res.record.notes ?? "", /PARTIAL kept — CONSUMED/, "disclosure rides the run record face");
 });
 
-test("member draft timeout with ZERO bytes stays fail-closed (MEMBER_LOST)", async (t) => {
-  const { dir, cfgBase } = await fixture("zerobyte");
+// ── NAMED-VACANCY law (slice-5, verdict 152a pillar-4): one absent debater
+// advances the drawn judge once; the run can NEVER speak an approvable grade.
+test("named-vacancy: zero-byte con draft (timeout) → judge advanced, voice NEEDS_HUMAN never approvable", async (t) => {
+  const { dir, cfgBase } = await fixture("vac-tmo");
   t.after(() => rm(dir, { recursive: true, force: true }));
   const lane = stubLane(async (role, _msg, rel) => {
     const abs = join(dir, "run", rel);
@@ -284,7 +289,55 @@ test("member draft timeout with ZERO bytes stays fail-closed (MEMBER_LOST)", asy
     return ok();
   });
   const res = await runChamber({ ...cfgBase, lane });
-  assert.equal(res.terminal, "MEMBER_LOST", "zero-byte death remains refusal, unchanged");
+  assert.equal(res.terminal, "CONVERGED", "the debate reaches the judge instead of annihilating");
+  const vline = res.gaps.find((g) => g.startsWith("NAMED-VACANCY"));
+  assert.ok(vline !== undefined && /con round 1 \(draft\) absent \(timeout, zero bytes\)/.test(vline), res.gaps.join(" | "));
+  const jPrompt = lane.messages.find((m) => m.includes("NAMED-VACANCY (disclosed)"));
+  assert.ok(jPrompt !== undefined, "the SAME drawn judge is told about the vacancy (no second judging voice)");
+  const voice = buildVoice(res);
+  assert.equal(voice.conclusion, "NEEDS_HUMAN", "judge signed APPROVE yet the vacancy floor holds — never approvable");
+  assert.ok((voice.confidence ?? 1) <= 0.3, "vacancy confidence capped at 0.3");
+  assert.ok((voice.rationale[0] ?? "").startsWith("NAMED-VACANCY"), "the named absence leads the external voice");
+});
+
+test("named-vacancy: zero-bytes-WRITTEN pro rebuttal → advance with survivor material, seen-list has no phantoms", async (t) => {
+  const { dir, cfgBase } = await fixture("vac-reb");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lane = stubLane(
+    writer(dir, (role, rel) =>
+      role === "pro" && rel === artifactRel("pro", 1, "rebuttal") ? "" : DEFAULT_CONTENT(role, rel),
+    ),
+  );
+  const res = await runChamber({ ...cfgBase, lane });
+  assert.equal(res.terminal, "CONVERGED");
+  assert.ok(res.gaps.some((g) => g.startsWith("NAMED-VACANCY") && g.includes("pro round 1 (rebuttal) absent (alive, zero bytes)")), res.gaps.join(" | "));
+  const jPrompt = lane.messages.find((m) => m.includes("INDEPENDENT JUDGE")) ?? "";
+  assert.ok(!jPrompt.includes(join(dir, "run", artifactRel("pro", 1, "rebuttal"))), "absent artifact never handed to the judge as a phantom path");
+  assert.ok(jPrompt.includes(join(dir, "run", artifactRel("con", 1, "rebuttal"))), "survivor material IS in the seen-list");
+  assert.equal(buildVoice(res).conclusion, "NEEDS_HUMAN");
+});
+
+test("named-vacancy QUOTA: both round-1 drafts absent → old fail-closed MEMBER_LOST stands", async (t) => {
+  const { dir, cfgBase } = await fixture("vac-quota");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lane = stubLane(
+    writer(dir, (role, rel) =>
+      (role === "pro" || role === "con") && rel === artifactRel(role, 1, "draft") ? "" : DEFAULT_CONTENT(role, rel),
+    ),
+  );
+  const res = await runChamber({ ...cfgBase, lane });
+  assert.equal(res.terminal, "MEMBER_LOST", "zero debate faces = no judge to advance to (duality quota)");
+  assert.ok(!res.gaps.some((g) => g.startsWith("NAMED-VACANCY")), "quota-exhausted path keeps the L6 gap, not a vacancy line");
+  assert.equal(buildVoice(res).conclusion, "NEEDS_HUMAN");
+});
+
+test("named-vacancy QUOTA: evidence absence is NEVER vacatable — foundation missing stays MEMBER_LOST", async (t) => {
+  const { dir, cfgBase } = await fixture("vac-ev");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lane = stubLane(writer(dir, (role) => (role === "evidence" ? "" : DEFAULT_CONTENT(role, ""))));
+  const res = await runChamber({ ...cfgBase, lane });
+  assert.equal(res.terminal, "MEMBER_LOST", "evidence vacancy tolerated = 0");
+  assert.equal(lane.launches, 1, "no debate launched without a foundation");
 });
 
 test("judge timeout with PARTIAL artifact → TIMEOUT terminal, partial hashed into record", async (t) => {

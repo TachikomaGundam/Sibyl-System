@@ -198,7 +198,13 @@ export function rebuttalPrompt(cfg: ChamberConfig, role: "pro" | "con", round: n
   );
 }
 
-export function judgePrompt(cfg: ChamberConfig, round: number, paths: string[], abs: string): string {
+export function judgePrompt(cfg: ChamberConfig, round: number, paths: string[], abs: string, vacancy?: string | null): string {
+  const vacancyNote =
+    vacancy === null || vacancy === undefined
+      ? ""
+      : ` NAMED-VACANCY (disclosed): ${vacancy}. The absent seat's words DO NOT EXIST — weigh only the material present, ` +
+        `never assume the missing side agreed or conceded. A vacancy-carrying run is reported to a human as a ` +
+        `NON-APPROVABLE advisory (machine floor NEEDS_HUMAN), so sign your honest assessment without tempering it for ceremony.`;
   return (
     `You are the INDEPENDENT JUDGE (round ${String(round)}) of a Sibyl chamber. You wrote nothing here. ` +
     `FIRST ACTION (no analysis before it): write a valid interim JSON to ${abs} — ` +
@@ -206,8 +212,9 @@ export function judgePrompt(cfg: ChamberConfig, round: number, paths: string[], 
     `then read the materials and OVERWRITE it with your final verdict as your last action. ` +
     `Read ALL of: ${paths.join(" ; ")} and the original target ${cfg.targetPath}. ` +
     `Re-probe AT MOST the three most load-bearing citations (open the cited file; a citation to a non-existent ` +
-    `path is an automatic charge) — time-box yourself, breadth of verification below 3 is enough. ` +
-    `Decide if the debate has CONVERGED (no material open charges) and the single review conclusion. ` +
+    `path is an automatic charge) — time-box yourself, breadth of verification below 3 is enough.` +
+    vacancyNote +
+    ` Decide if the debate has CONVERGED (no material open charges) and the single review conclusion. ` +
     `The file must end holding EXACTLY ONE JSON object: ` +
     `{"convergence":"CONVERGED"|"NEEDS_ROUND","conclusion":"APPROVE"|"REJECT"|"NEEDS_HUMAN","confidence":<0..1>,` +
     `"reasons":[...],"must_fix":[...],"charges":[...open charges; empty when CONVERGED]}. ` +
@@ -232,6 +239,11 @@ class Protocol {
   #record: ChamberRecord;
   #gaps: string[] = [];
   #launchCount = 0;
+  /** named-vacancy quota (slice-5): distinct debater seats vacated this run.
+   * Quota = ONE (pro OR con, never evidence, never judge). The advance-to-judge
+   * path fires at most once, so double-vacancy is unreachable by construction;
+   * the counter is asserted defensively before any advance. */
+  #vacancies = 0;
   #killArmed = false;
 
   constructor(cfg: ChamberConfig, record: ChamberRecord) {
@@ -333,14 +345,19 @@ class Protocol {
       // A dead member WITH bytes stays a receipt: the partial is hashed into the
       // record (above) and sealed — refusing to read verified bytes starves the
       // chamber for work it already has (SimpleCut failure 2026-11-19: one slow
-      // role executed five completed roles). Zero-byte death returns null as
-      // before — fail-closed for true absence unchanged. Whether the death is
-      // consumable is decided by #lost (bytes predicate), not by cause.
-      return hasBytes ? { rel, facts } : null;
+      // role executed five completed roles). A zero-byte member death ALSO keeps
+      // its receipt since slice-5: the process facts ride along so the named-
+      // vacancy line can name the cause; consumability is still #lost's bytes
+      // predicate alone. The judge keeps the all-or-nothing face (A2): a dead
+      // judge's interim seed is recorded by the record sweep, never as a verdict.
+      if (role === "judge") return hasBytes ? { rel, facts } : null;
+      return { rel, facts };
     }
     if (text.trim().length === 0) {
       this.#gaps.push(`${role} round ${String(round)} (${kind}): alive but no artifact on disk (L5 violation)`);
-      return null;
+      // members keep the receipt (facts for the vacancy line; #lost decides by
+      // bytes); a judge that returns alive-with-nothing dies the run as before.
+      return role === "judge" ? null : { rel, facts };
     }
     return { rel, facts };
   }
@@ -375,6 +392,25 @@ class Protocol {
     return "MEMBER_LOST";
   }
 
+  /** Named-vacancy line (slice-5): the absent seat is recorded with cause; the
+   * drawn judge then advances once (quota ONE debater seat — never evidence,
+   * never judge, never both drafts of the triggering round). conclude() floors
+   * every vacancy-carrying run at NEEDS_HUMAN; this line is the mechanical
+   * predicate it reads. Zero-byte timeouts advance too (cause=timeout recorded)
+   * — the all-or-nothing TIMEOUT terminal stays for evidence-phase and
+   * out-of-quota deaths. */
+  #vacancyLine(role: string, round: number, kind: string, r: Receipt | null): string {
+    const cause =
+      r === null
+        ? "no receipt"
+        : r.facts.timedOut
+          ? "timeout, zero bytes"
+          : r.facts.ok
+            ? "alive, zero bytes"
+            : `process died (rc=${String(r.facts.rc)} signal=${r.facts.signal ?? "none"})`;
+    return `NAMED-VACANCY: ${role} round ${String(round)} (${kind}) absent (${cause})`;
+  }
+
   async run(): Promise<ChamberResult> {
     const cfg = this.#cfg;
     if (this.#record.roster.some((r) => r.policyCheck === "deny")) {
@@ -405,16 +441,37 @@ class Protocol {
         this.#phase("pro", round, "draft", proPrompt(cfg, round, this.#abs(proRel), charges), this.#model("pro")),
         this.#phase("con", round, "draft", conPrompt(cfg, round, this.#abs(conRel), charges), this.#model("con")),
       ]);
-      if (drafts.some((d) => this.#lost(d))) {
-        return await this.close(this.#terminalFor(`round ${String(round)} drafts`, drafts), judge);
+      // Named-vacancy (slice-5): ONE absent debater never annihilates the run.
+      // The drawn judge advances once, informed; conclude() floors the run at
+      // NEEDS_HUMAN (never approvable). Out of quota (both drafts gone, or a
+      // seat already vacated) the old fail-closed MEMBER_LOST path stands.
+      const [draftPro, draftCon] = [drafts[0] ?? null, drafts[1] ?? null];
+      const lostPro = this.#lost(draftPro);
+      const lostCon = this.#lost(draftCon);
+      let vacancy: string | null = null;
+      if (lostPro || lostCon) {
+        if ((lostPro && lostCon) || this.#vacancies >= 1) {
+          return await this.close(this.#terminalFor(`round ${String(round)} drafts`, drafts), judge);
+        }
+        this.#vacancies += 1;
+        vacancy = lostCon ? this.#vacancyLine("con", round, "draft", draftCon) : this.#vacancyLine("pro", round, "draft", draftPro);
+        this.#gaps.push(vacancy);
       }
 
-      const rebs = await Promise.all([
-        this.#phase("pro", round, "rebuttal", rebuttalPrompt(cfg, "pro", round, this.#abs(conRel), this.#abs(artifactRel("pro", round, "rebuttal"))), this.#model("pro")),
-        this.#phase("con", round, "rebuttal", rebuttalPrompt(cfg, "con", round, this.#abs(proRel), this.#abs(artifactRel("con", round, "rebuttal"))), this.#model("con")),
-      ]);
-      if (rebs.some((d) => this.#lost(d))) {
-        return await this.close(this.#terminalFor(`round ${String(round)} cross-critique`, rebs), judge);
+      if (vacancy === null) {
+        const rebs = await Promise.all([
+          this.#phase("pro", round, "rebuttal", rebuttalPrompt(cfg, "pro", round, this.#abs(conRel), this.#abs(artifactRel("pro", round, "rebuttal"))), this.#model("pro")),
+          this.#phase("con", round, "rebuttal", rebuttalPrompt(cfg, "con", round, this.#abs(proRel), this.#abs(artifactRel("con", round, "rebuttal"))), this.#model("con")),
+        ]);
+        const lostReb = rebs.findIndex((d) => this.#lost(d));
+        if (lostReb !== -1) {
+          if (this.#vacancies >= 1) {
+            return await this.close(this.#terminalFor(`round ${String(round)} cross-critique`, rebs), judge);
+          }
+          this.#vacancies += 1;
+          vacancy = this.#vacancyLine(lostReb === 0 ? "pro" : "con", round, "rebuttal", rebs[lostReb] ?? null);
+          this.#gaps.push(vacancy);
+        }
       }
 
       const judgeRel = artifactRel("judge", round, "verdict");
@@ -429,8 +486,12 @@ class Protocol {
           "utf8",
         );
       }
-      const seen = [evRel, proRel, conRel, artifactRel("pro", round, "rebuttal"), artifactRel("con", round, "rebuttal")].map((r) => this.#abs(r));
-      const jr = await this.#phase("judge", round, "verdict", judgePrompt(cfg, round, seen, judgeAbs), this.#model("judge"));
+      // seen-list = material that ACTUALLY EXISTS with bytes (vacancy path may
+      // lack a draft and/or the rebuttals); the judge is never handed a phantom.
+      const seen = [evRel, proRel, conRel, artifactRel("pro", round, "rebuttal"), artifactRel("con", round, "rebuttal")]
+        .filter((rel) => this.#record.artifacts.some((a) => a.relPath === rel && a.bytes > 0))
+        .map((r) => this.#abs(r));
+      const jr = await this.#phase("judge", round, "verdict", judgePrompt(cfg, round, seen, judgeAbs, vacancy), this.#model("judge"));
       if (this.#dead(jr)) {
         return await this.close(this.#terminalFor(`round ${String(round)} judge`, [jr]), judge);
       }

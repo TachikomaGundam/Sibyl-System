@@ -83,7 +83,10 @@ artifact (doc, plan, code, agent-behavior exam pack) goes through broad
 evidence gathering -> blind PRO/CON clash with cross-critique -> an
 independently-drawn judge (the judge pool and draw seed are recorded before
 launch) -> exactly ONE conclusion spoken in ONE voice (APPROVE / REJECT /
-NEEDS_HUMAN). Internal dissent is preserved by path+hash in the sealed run
+NEEDS_HUMAN). A single absent debater never annihilates the debate: the drawn
+judge still speaks once over the sealed material, the absence is named in the
+record, and such a run can only ever conclude NEEDS_HUMAN — never an approvable
+grade. Internal dissent is preserved by path+hash in the sealed run
 dir, never dumped outward. All role sessions run isolated under /tmp (zero
 sessions in your main list); runs are spotcheckable
 (`sha256sum -c CHECKSUMS.txt`) and append-only-ledgered.

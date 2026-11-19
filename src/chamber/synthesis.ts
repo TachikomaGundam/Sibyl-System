@@ -33,6 +33,13 @@ const MAX_RATIONALE = 6;
 /** Map (terminal, judge, gaps) to the single external conclusion. */
 export function conclude(result: ChamberResult): { conclusion: Conclusion; confidence: number } {
   const { terminal, judge, gaps } = result;
+  // NAMED-VACANCY floor (verdict 152a pillar-4 lock, slice-5): a run carrying a
+  // named absent seat NEVER speaks an approvable grade — explicit mechanical
+  // predicate, independent of the generic gap-forcing below. The judge still
+  // spoke (advance-to-judge); the human decides, not the machine.
+  if (gaps.some((g) => g.startsWith("NAMED-VACANCY"))) {
+    return { conclusion: "NEEDS_HUMAN", confidence: judge === null ? 0 : Math.min(judge.confidence, 0.3) };
+  }
   if (gaps.length > 0 && (terminal === "MEMBER_LOST" || terminal === "TIMEOUT")) {
     return { conclusion: "NEEDS_HUMAN", confidence: 0 };
   }
@@ -59,9 +66,15 @@ function voiceIndependence(record: ChamberResult["record"]): string {
 export function buildVoice(result: ChamberResult): SibylVoice {
   const { record, judge, terminal, gaps } = result;
   const { conclusion, confidence } = conclude(result);
-  const rationale = judge !== null && conclusion !== "NEEDS_HUMAN"
-    ? judge.reasons.slice(0, MAX_RATIONALE)
-    : (judge?.reasons ?? []).slice(0, MAX_RATIONALE).concat(gaps).slice(0, MAX_RATIONALE);
+  // vacancy lines lead the rationale on a NEEDS_HUMAN voice — the named absence
+  // must survive the MAX_RATIONALE cut (lock: named-vacancy line is visible).
+  const vacancyGaps = gaps.filter((g) => g.startsWith("NAMED-VACANCY"));
+  const rationale =
+    judge !== null && conclusion !== "NEEDS_HUMAN"
+      ? judge.reasons.slice(0, MAX_RATIONALE)
+      : vacancyGaps
+          .concat((judge?.reasons ?? []).concat(gaps.filter((g) => !g.startsWith("NAMED-VACANCY"))))
+          .slice(0, MAX_RATIONALE);
   const sealed: string[] = [
     "DISAGREEMENT-LOG.md",
     ...new Set(record.artifacts.map((a) => a.relPath)),
