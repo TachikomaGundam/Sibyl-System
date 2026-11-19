@@ -143,3 +143,12 @@
 - N=10 事故类复零（"座位被多分钟同步调用劫持/假死"类）：stub 400ms×3 票在飞、10 连发回执延迟 4–10ms 全部 <250ms，10/10 密封 done。脚本为一次性内联（本条目含判据，可复写）。
 - 对全体席位的公开变化（E2 面随 rebuild 生效）：sibyl_consult/swarm/audit 默认改异步回执；要旧同步体验传 async:false（窗默认 60s）。回执教 wait。
 - 遗留具名：serve 重启会遗留 running 行（stale-running 类，17 行旧账在册）→ slice-4 准入+回收器；429 退避亦在 slice-4。
+
+## 2026-11-20 (slice-4 MINI-DESIGN, 先设计后码) 准入排队 + 孤儿回收 + 429 退避
+[line:abathur] 病类（不变量）：①"running 行 ⟺ 本进程有活车道"——serve 重启/崩溃违约，遗留 17 行旧账+复发类；②"饱和时并发受控且排队可见"——判决 Q6c：静态保守默认，上调须机主容量回执；③"限流不是死刑"——429/rate 文本在 dispatcher 已识别(:39 isRateLimit)，但 council/architect/worker 的 prompt 通道无退避重试。
+- A 孤儿回收：RunRecord += ownerPid?: number（门 createRun 后由 startLaneDoor 侧写入 process.pid）；插件 activate 时扫 running 行——ownerPid 死或（ownerPid 缺失且 createdAt 早于本次 activate 启动时刻）→ seal failed notes=ORPHANED-BY-RESTART（单 serve 假设具名：store 已是全局 rename 序列化面）；CLI wait lane 检查 pid 死亡即同 seal（门侧密封，先例 sealAborted）；run-progress/status 读者显示 ORPHAN-LIKELY 不改写（读面只显真，密封只属门与 activate）。
+- B 准入排队：options lane.maxConcurrentLanes int 1..8 默认 2（保守默认=判决 Q6c，上调门=机主容量回执）；doors.ts FIFO 闸：在飞车道数达上限时 body 排队（记录仍 running、notes 追加 QUEUED-ADMISSION 首次入队时），槽位释放即起；receipt 文本不变。
+- C 429 退避：shared.ts runInSession 的 error 返回路径（council 票/architect/worker/judge 共同咽喉）识别 rate 文本 → 重试 lane.rateRetries int 0..5 默认 2，阶梯 15s/60s；重试耗尽按既有错误语义走（票=error 相，不产假票）。chamber 角色 bwrap 通道不动（salvage 既有），缺口具名。
+- D 旧 17 行随 activate 首次收割（A 的既有语义覆盖，无专用码）。
+- 不做（具名）：跨进程全局闸（单 serve 假设）；chamber 角色级 429 重试；cron 自动 reap（E2 机主键）。
+- 回滚：单提交 revert。验收：orphan seal e2e（stub pid 死→activate seal；wait 中 pid 死→exit 1 带 ORPHANED 注）；admission 排队 e2e（cap=1，三并发门：第二三门 notes 含 QUEUED-ADMISSION 且启动时刻错开）；429 重试单测（首 call rate 文本、二 call 成功 → 票有效；耗尽 → error 相）。
