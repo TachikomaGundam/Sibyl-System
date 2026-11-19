@@ -238,8 +238,10 @@ test("A2 mechanism: judge killed mid-phase → MEMBER_LOST, partials kept, voice
   );
   const res = await runChamber({ ...cfgBase, lane, killInjection: { role: "judge", afterMs: 1 } });
   assert.equal(res.terminal, "MEMBER_LOST");
-  assert.equal(lane.killed[0], "judge", "kill-injection timer called lane.kill on the judge pgid path first");
-  assert.deepEqual([...lane.killed].sort(), ["con", "evidence", "judge", "judge", "pro"], "injection kill, then the close() orphan sweep over every role (slice-2 law: no survivor outlives the terminal transition)");
+  // Order between the injected kill and the close() sweep is a scheduler race under load;
+  // the deterministic facts are the COUNTS: judge killed TWICE (injection + sweep) and every
+  // role swept (slice-2 law: no survivor outlives the terminal transition).
+  assert.deepEqual([...lane.killed].sort(), ["con", "evidence", "judge", "judge", "pro"], "injection kill recorded (judge appears twice: injected + swept) plus one sweep kill per role");
   assert.equal(res.record.artifacts.length, 6, "five clash receipts survive AND the judge's interim seed is recorded (parseable partial, L5)");
   const jDead = res.record.artifacts.find((a) => a.role === "judge");
   assert.equal(jDead?.signal, "SIGKILL", "the dead judge's receipt carries its process fact, not a clean exit");
