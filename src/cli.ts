@@ -24,6 +24,7 @@ import { mkdirPrivate } from "./fsperm.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { compactIso, isIndependenceShape, type IndependenceRef } from "./state/record.ts";
+import { RunStore } from "./state/index.ts";
 import { instrumentFace } from "./instrument.ts";
 import { DEFAULT_CHAMBER_LEDGER, listChecksumTargets, loadLedger, probeProvenance, RECORD_FILE, spotcheckCommand, writeChecksums, type ChamberRecord } from "./state/chamber.ts";
 import { buildVoice, renderVoice } from "./chamber/synthesis.ts";
@@ -566,18 +567,39 @@ export async function main(argv: readonly string[]): Promise<number> {
         return null;
       }
     };
+    // Slice-3 async doors: the SAME door waits on lane records (consult /
+    // swarm / audit rows in the runs.json store) — one command, any Sibyl
+    // run, whichever lane the id belongs to.
+    const store = new RunStore();
+    let lane: "unknown" | "chamber" | "store" = "unknown";
     for (;;) {
       const face = await faceOf();
-      const term = typeof face?.["terminal"] === "string" ? face["terminal"] : "";
-      if (term !== "" && term !== "running") {
-        console.log(`terminal=${term} run-dir=${runDir}`);
-        const notes = typeof face?.["notes"] === "string" && face["notes"].length > 0 ? face["notes"] : "(none)";
-        console.log(`notes=${notes}`);
-        console.log(spotcheckCommand(runDir));
-        return term === "CONVERGED" || term === "NEEDS_ROUND" ? 0 : 1;
+      if (face !== null) {
+        lane = "chamber";
+        const term = typeof face["terminal"] === "string" ? face["terminal"] : "";
+        if (term !== "" && term !== "running") {
+          console.log(`terminal=${term} run-dir=${runDir}`);
+          const notes = typeof face["notes"] === "string" && face["notes"].length > 0 ? face["notes"] : "(none)";
+          console.log(`notes=${notes}`);
+          console.log(spotcheckCommand(runDir));
+          return term === "CONVERGED" || term === "NEEDS_ROUND" ? 0 : 1;
+        }
+      }
+      if (lane !== "chamber") {
+        const rec = await store.getRun(arg);
+        if (rec !== undefined) {
+          lane = "store";
+          if (rec.status !== "running") {
+            const vt = rec.verdict?.verdict ?? "(no-verdict)";
+            console.log(`status=${rec.status} verdict=${vt} kind=${rec.kind} run=${rec.runId}`);
+            console.log(`notes=${rec.notes !== undefined && rec.notes.length > 0 ? rec.notes : "(none)"}`);
+            console.log(`space=${rec.spaceDir}`);
+            return rec.status === "done" && (vt === "APPROVE" || vt === "REJECT") ? 0 : 1;
+          }
+        }
       }
       if (Date.now() >= deadline) {
-        console.log(`wait timed out after ${String(timeoutMs)} ms — no terminal face yet (run may still be in flight; see status) run-dir=${runDir}`);
+        console.log(`wait timed out after ${String(timeoutMs)} ms — no terminal face/sealed record yet (run may still be in flight; see status) target=${arg}`);
         return 3;
       }
       await new Promise((r) => setTimeout(r, pollMs));
@@ -728,7 +750,7 @@ function usage(): number {
       "                     [--kill-role <r> --kill-after <ms>] [--opencode-bin <path> --config-source <jsonc>]\n" +
       "       sibyl-chamber status [--run-id <id>] [--tail n]\n" +
       "       sibyl-chamber spotcheck <runDir|runId>\n" +
-      "       sibyl-chamber wait <runDir|runId> [--timeout-ms n] [--poll-ms n]\n" +
+      "       sibyl-chamber wait <runDir|runId|laneRunId> [--timeout-ms n] [--poll-ms n]  # chamber face or lane record\n" +
       "       sibyl-chamber kill <runDir> <role>",
   );
   return 2;

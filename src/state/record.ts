@@ -6,7 +6,9 @@
 /** Env seam overriding the runs file (tests / CI isolation). */
 export const SIBYL_STATE_FILE_ENV = "SIBYL_STATE_FILE";
 
-export const RUN_KINDS = ["consult", "swarm"] as const;
+// "audit" joined for the slice-3 async door: an audit now carries its OWN
+// store record (the wait handle); the ballot it convenes stays a consult row.
+export const RUN_KINDS = ["consult", "swarm", "audit"] as const;
 export type RunKind = (typeof RUN_KINDS)[number];
 
 export const RUN_STATUSES = ["running", "done", "failed", "suspended"] as const;

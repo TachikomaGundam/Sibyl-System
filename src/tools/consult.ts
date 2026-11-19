@@ -27,6 +27,7 @@ import { parseVerdict } from "../verdict/index.ts";
 import { PERSONAS, repairDemand } from "../personas.ts";
 import type { RunRecord } from "../state/index.ts";
 import { internalError, readArtifact, runInSession, slotForModel } from "./shared.ts";
+import { DEFAULT_SYNC_WAIT_MS, doorResult, laneReceiptText, startLaneDoor } from "./doors.ts";
 import { reclaimRunSessions, trackingClient } from "./reclaim.ts";
 import { errMessage } from "../util.ts";
 import type { ToolContextLike, ToolDeps } from "./shared.ts";
@@ -161,6 +162,17 @@ export function buildConsultTool(deps: ToolDeps) {
     args: {
       artifact: z.string().min(1).describe("Path to the artifact, or its inline content (multi-line)."),
       goal: z.string().min(1).describe("What the artifact is supposed to achieve."),
+      async: z
+        .boolean()
+        .optional()
+        .describe("Default true: return a launch receipt immediately (verdict Q4 dual gate). false = bounded sync facade."),
+      sync_wait_ms: z
+        .number()
+        .int()
+        .min(0)
+        .max(600_000)
+        .optional()
+        .describe("With async=false: ms to wait for the sealed record (default 60000) before returning the receipt."),
     },
     core: async (args, context) => {
       try {
@@ -172,10 +184,14 @@ export function buildConsultTool(deps: ToolDeps) {
   });
 }
 
-/** Testable core behind the tool wrapper (same signature the host drives). */
+/** Testable core behind the tool wrapper (same signature the host drives).
+ *  Async door (slice-3, verdict Q4 dual gate): everything below the run-record
+ *  birth IS the lane; async (default) returns a receipt immediately, and
+ *  async:false is a BOUNDED facade reading the sealed record — never a
+ *  recomputation. */
 export async function consultExecute(
   deps: ToolDeps,
-  args: { artifact: string; goal: string },
+  args: { artifact: string; goal: string; async?: boolean | undefined; sync_wait_ms?: number | undefined },
   context: ToolContextLike,
 ): Promise<string> {
   const read = await readArtifact(args.artifact, context.directory);
@@ -192,6 +208,9 @@ export async function consultExecute(
     artifact: read.source,
     goal: args.goal,
   });
+
+  startLaneDoor(record.runId, record.spaceDir, async () => {
+    try {
 
   // H1 anti-bloat registration (I2 REGISTERED-ONLY): every session created
   // inside this call is captured here; the convener row predates the call and
@@ -292,7 +311,21 @@ export async function consultExecute(
     `  reclaim: ${reclaim.retainSessions ? "retained (retainSessions=true)" : `deleted=${String(reclaim.deleted.length)} skipped=${String(reclaim.skipped.length)} failed=${String(reclaim.failed.length)}`}`,
     `  store: ${deps.store.runsFile}`,
   ];
-  return lines.join("\n");
+      return lines.join("\n");
+    } catch (err) {
+      // A crashed lane seals FAILED by name: the wait door exits 1 and the
+      // record says why — running-forever rows must be the exception, not the norm.
+      await deps.store
+        .appendOrUpdate({ ...record, status: "failed", updatedAt: new Date().toISOString(), notes: `LANE CRASHED: ${errMessage(err)}` })
+        .catch(() => {});
+      return `SIBYL consult: run ${record.runId} FAILED: ${errMessage(err)}`;
+    }
+  });
+
+  if (args.async ?? true) {
+    return laneReceiptText("consult", record.runId, record.spaceDir, deps.store.runsFile, import.meta.url);
+  }
+  return doorResult("consult", deps.store, record.runId, record.spaceDir, import.meta.url, args.sync_wait_ms ?? DEFAULT_SYNC_WAIT_MS);
 }
 
 function ballotTag(vote: CouncilVote): string {

@@ -95,7 +95,7 @@ test("happy: receipt from a fresh root auditor; caller recorded as data only; ba
   const mock = auditMock({});
   const art = join(fx.dir, "target.md");
   await writeFile(art, "# target\n" + "body text that is comfortably long for hashing purposes.\n".repeat(8), "utf8");
-  const out = await auditExecute(fx.deps(mock), { artifact: art, goal: "does this ship-ready doc hold?" }, fx.ctx(fx.dir));
+  const out = await auditExecute(fx.deps(mock), { artifact: art, goal: "does this ship-ready doc hold?" , async: false }, fx.ctx(fx.dir));
   assert.match(out, /^SIBYL AUDIT RECEIPT run=sibyl-/);
   assert.match(out, /verdict=APPROVE \(2A\/1R\/0E\/0M\) rules=[0-9a-f]{12}/);
   assert.match(out, /auditor-convener=sess-1 \(fresh engine-provisioned root/);
@@ -113,7 +113,7 @@ test("bell (planted): kinship evidence in the auditor session => REFUSED, no rec
   await writeFile(art, "content\n".repeat(40), "utf8");
   const planted = [{ info: { role: "assistant" }, parts: [{ type: "tool", tool: "write", input: { filePath: art, content: "x".repeat(200) } }] }];
   const mock = auditMock({ auditorMessages: planted });
-  const out = await auditExecute(fx.deps(mock), { artifact: art, goal: "g" }, fx.ctx(fx.dir));
+  const out = await auditExecute(fx.deps(mock), { artifact: art, goal: "g" , async: false }, fx.ctx(fx.dir));
   assert.match(out, /^SIBYL AUDIT: REFUSED/);
   assert.match(out, /independence=NOT-INDEPENDENT/);
   assert.match(out, /archived as DATA and carries no audit receipt/);
@@ -124,7 +124,7 @@ test("no session.get seam => UNVERIFIABLE => REFUSED (absence of evidence is not
   const mock = auditMock({ withGet: false });
   const art = join(fx.dir, "u.md");
   await writeFile(art, "y".repeat(400), "utf8");
-  const out = await auditExecute(fx.deps(mock), { artifact: art, goal: "g" }, fx.ctx(fx.dir));
+  const out = await auditExecute(fx.deps(mock), { artifact: art, goal: "g" , async: false }, fx.ctx(fx.dir));
   assert.match(out, /^SIBYL AUDIT: REFUSED/);
   assert.match(out, /independence=UNVERIFIABLE/);
 });
@@ -132,7 +132,7 @@ test("no session.get seam => UNVERIFIABLE => REFUSED (absence of evidence is not
 test("engine refuses to provision the auditor => refused, no ballot runs", async () => {
   const fx = await fixture();
   const mock = auditMock({ failCreate: true });
-  const out = await auditExecute(fx.deps(mock), { artifact: "some inline\nmulti-line content", goal: "g" }, fx.ctx(fx.dir));
+  const out = await auditExecute(fx.deps(mock), { artifact: "some inline\nmulti-line content", goal: "g" , async: false }, fx.ctx(fx.dir));
   assert.match(out, /^SIBYL AUDIT: refused — engine did not provision/);
   assert.equal(mock.promptIds.length, 0);
 });
@@ -145,7 +145,7 @@ test("drift: artifact bytes move mid-ballot => VOID receipt, bytes bind nothing"
   mock.onFirstPrompt = async () => {
     await writeFile(art, "mutated bytes " + "y".repeat(300), "utf8");
   };
-  const out = await auditExecute(fx.deps(mock), { artifact: art, goal: "g" }, fx.ctx(fx.dir));
+  const out = await auditExecute(fx.deps(mock), { artifact: art, goal: "g" , async: false }, fx.ctx(fx.dir));
   assert.match(out, /^SIBYL AUDIT: VOID/);
   assert.match(out, /artifact bytes moved while the ballot was in flight/);
 });
@@ -154,7 +154,7 @@ test("inline artifacts audit too (no path leg exists to hide behind)", async () 
   const fx = await fixture();
   const mock = auditMock({});
   const inline = "an inline proposal\n" + "with enough lines to be a real artifact body.\n".repeat(6);
-  const out = await auditExecute(fx.deps(mock), { artifact: inline, goal: "g" }, fx.ctx(fx.dir));
+  const out = await auditExecute(fx.deps(mock), { artifact: inline, goal: "g" , async: false }, fx.ctx(fx.dir));
   assert.match(out, /^SIBYL AUDIT RECEIPT run=sibyl-/);
   assert.match(out, /artifact-sha256=[0-9a-f]{64}/);
 });

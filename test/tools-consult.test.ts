@@ -114,7 +114,7 @@ test("consult 2R/1A: fail-closed REJECT summary, done record, per-voter reply fi
     "sess-2": [{ text: BAL_APPROVE }],
     "sess-3": [{ text: CAS_REJECT }],
   });
-  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "ship safely" }, { directory: "/srv/work", abort: new AbortController().signal, sessionID: "ses_caller" } satisfies ToolContextLike);
+  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "ship safely" , async: false }, { directory: "/srv/work", abort: new AbortController().signal, sessionID: "ses_caller" } satisfies ToolContextLike);
 
   assert.ok(out.startsWith("SIBYL CONSULT: REJECT (dead-without-record=0 votes 1A/2R/0E/0M) run sibyl-"), out.slice(0, 80));
   assert.ok(out.includes("reason: melchior: correctness hole"), out);
@@ -148,7 +148,7 @@ test("consult repair: unparseable voter gets ONE in-session JSON-only follow-up"
     "sess-2": [{ text: "this looks fine to me tbh" }, { text: BAL_APPROVE }],
     "sess-3": [{ text: verdict("APPROVE", 0.6, "casper: worth it") }],
   });
-  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "g" }, { directory: "/w", abort: new AbortController().signal, sessionID: "ses_caller" });
+  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "g" , async: false }, { directory: "/w", abort: new AbortController().signal, sessionID: "ses_caller" });
 
   assert.ok(out.startsWith("SIBYL CONSULT: APPROVE (dead-without-record=0 votes 2A/1R/0E/0M)"), out.slice(0, 60));
   assert.equal(prompts.length, 4); // 3 ballots + 1 repair
@@ -168,7 +168,7 @@ test("consult repair failure: second garbage reply becomes an ERROR ballot, neve
     "sess-2": [{ text: "nope" }, { text: "still nope" }],
     "sess-3": [{ text: BAL_APPROVE }],
   });
-  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "g" }, { directory: "/w", abort: new AbortController().signal, sessionID: "ses_caller" });
+  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "g" , async: false }, { directory: "/w", abort: new AbortController().signal, sessionID: "ses_caller" });
 
   assert.ok(out.includes("verdict-unparseable"), out);
   assert.ok(out.startsWith("SIBYL CONSULT: CANNOT_ANSWER (dead-without-record=0 votes 1A/1R/1E/0M)"), out.slice(0, 70));
@@ -184,7 +184,7 @@ test("consult engine failure: errored voter leaves the seat unanswered (2A+1E ->
     "sess-2": [{ text: BAL_APPROVE }],
     "sess-3": [{ text: verdict("APPROVE", 0.9, "casper: ships") }],
   });
-  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "g" }, { directory: "/w", abort: new AbortController().signal, sessionID: "ses_caller" });
+  const out = await consultExecute(deps, { artifact: ARTIFACT, goal: "g" , async: false }, { directory: "/w", abort: new AbortController().signal, sessionID: "ses_caller" });
 
   assert.ok(out.startsWith("SIBYL CONSULT: CANNOT_ANSWER (dead-without-record=0 votes 2A/0R/1E/0M)"), out.slice(0, 70));
   assert.ok(out.includes("MELCHIOR errored"), out);
@@ -200,7 +200,7 @@ test("consult engine failure: errored voter leaves the seat unanswered (2A+1E ->
 test("consult artifact read failure: readable error string, NO run record created", async () => {
   const { deps } = await fixture({});
   const ctx: ToolContextLike = { directory: "/nowhere", abort: new AbortController().signal, sessionID: "ses_caller" };
-  const out = await consultExecute(deps, { artifact: "ghost-file.md", goal: "g" }, ctx);
+  const out = await consultExecute(deps, { artifact: "ghost-file.md", goal: "g" , async: false }, ctx);
   assert.ok(out.startsWith("SIBYL consult: artifact"), out);
   assert.ok(out.includes("ghost-file.md"), out);
   let exists = true;
@@ -240,7 +240,7 @@ test("consult fans the three voters out concurrently (one shared Promise.all)", 
     resolveDirectory: async () => "/sibyl-test",
   };
   const settled = await Promise.race([
-    consultExecute(deps, { artifact: ARTIFACT, goal: "g" }, { directory: dir, abort: new AbortController().signal, sessionID: "ses_caller" }).then(() => true),
+    consultExecute(deps, { artifact: ARTIFACT, goal: "g" , async: false }, { directory: dir, abort: new AbortController().signal, sessionID: "ses_caller" }).then(() => true),
     new Promise<false>((r) => setTimeout(() => r(false), 4_000)),
   ]);
   assert.equal(settled, true, "if voters were serialized the latch never opens and this times out");
@@ -259,7 +259,7 @@ test("consult slot routing: voter override -> persona slot -> pool default", asy
       modelPool: { default: M, melchior: M2, fastlane: { providerID: "pf", modelID: "mf" } },
     },
   );
-  await consultExecute(deps, { artifact: ARTIFACT, goal: "g" }, { directory: "/w", abort: new AbortController().signal, sessionID: "ses_caller" });
+  await consultExecute(deps, { artifact: ARTIFACT, goal: "g" , async: false }, { directory: "/w", abort: new AbortController().signal, sessionID: "ses_caller" });
   const bySession = new Map(prompts.map((p) => [p.id, p.model]));
   assert.deepEqual(bySession.get("sess-1"), { providerID: "pf", modelID: "mf" }); // voters override slot
   assert.deepEqual(bySession.get("sess-2"), M); // unknown slot -> pool default, never fatal
@@ -276,7 +276,7 @@ test("consult nests all three voter sessions under the caller sessionID", async 
     "sess-2": [{ text: BAL_APPROVE }],
     "sess-3": [{ text: CAS_REJECT }],
   });
-  await consultExecute(deps, { artifact: ARTIFACT, goal: "g" }, { directory: "/w", sessionID: "ses_caller", abort: new AbortController().signal });
+  await consultExecute(deps, { artifact: ARTIFACT, goal: "g" , async: false }, { directory: "/w", sessionID: "ses_caller", abort: new AbortController().signal });
   assert.equal(creates.length, 3);
   assert.deepEqual(creates.map((c) => c.parentID), ["ses_caller", "ses_caller", "ses_caller"]);
 });
@@ -287,7 +287,7 @@ test("consult with empty caller sessionID creates unparented ballots (no parentI
     "sess-2": [{ text: BAL_APPROVE }],
     "sess-3": [{ text: CAS_REJECT }],
   });
-  await consultExecute(deps, { artifact: ARTIFACT, goal: "g" }, { directory: "/w", sessionID: "", abort: new AbortController().signal });
+  await consultExecute(deps, { artifact: ARTIFACT, goal: "g" , async: false }, { directory: "/w", sessionID: "", abort: new AbortController().signal });
   assert.equal(creates.length, 3);
   for (const c of creates) assert.equal("parentID" in c, false);
 });
@@ -298,7 +298,7 @@ test("W3 stamp: consult terminal record carries the instrument face; receipt nam
     "sess-2": [{ text: BAL_APPROVE }],
     "sess-3": [{ text: CAS_REJECT }],
   });
-  const out = await consultExecute(deps, { artifact: "inline artifact\nsecond line", goal: "ship safely" }, { directory: "/srv/work", abort: new AbortController().signal, sessionID: "ses_caller" } satisfies ToolContextLike);
+  const out = await consultExecute(deps, { artifact: "inline artifact\nsecond line", goal: "ship safely" , async: false }, { directory: "/srv/work", abort: new AbortController().signal, sessionID: "ses_caller" } satisfies ToolContextLike);
   assert.match(out, /rules=[0-9a-f]{12} components=\d+/);
   const runs = await loadRuns(deps.store);
   assert.deepEqual(runs[0]?.instrument, instrumentFace());
@@ -312,7 +312,7 @@ test("W1 unreadable chain (bare mock client): UNVERIFIABLE recorded and shown, n
     "sess-2": [{ text: BAL_APPROVE }],
     "sess-3": [{ text: CAS_REJECT }],
   });
-  const out = await consultExecute(deps, { artifact: "inline artifact\nsecond line", goal: "ship safely" }, { directory: "/srv/work", abort: new AbortController().signal, sessionID: "ses_caller" } satisfies ToolContextLike);
+  const out = await consultExecute(deps, { artifact: "inline artifact\nsecond line", goal: "ship safely" , async: false }, { directory: "/srv/work", abort: new AbortController().signal, sessionID: "ses_caller" } satisfies ToolContextLike);
   assert.ok(out.includes("independence=UNVERIFIABLE"), out.slice(0, 200));
   const runs = await loadRuns(deps.store);
   assert.equal(runs[0]?.independence?.status, "UNVERIFIABLE");
@@ -351,7 +351,7 @@ test("W1 self-convoked poll: drafter's chain convened the review => NOT-INDEPEND
   const store = new RunStore({ runsFile: join(dir, "runs.json"), spaceRoot: join(dir, "spaces") });
   const deps = { client, store, options: parsed.options, resolveDirectory: async () => "/sibyl-test" };
   const ctx: ToolContextLike = { directory: dir, abort: new AbortController().signal, sessionID: "ses_caller" };
-  const out = await consultExecute(deps, { artifact: artPath, goal: "ship safely" }, ctx);
+  const out = await consultExecute(deps, { artifact: artPath, goal: "ship safely" , async: false }, ctx);
 
   // line one keeps the voted tally; line two denies the effective path
   assert.match(out.split("\n")[0] ?? "", /^SIBYL CONSULT: REJECT /);

@@ -596,3 +596,40 @@ test("sole read face: run-progress renders live phase from the board, terminal f
   assert.match(out, /pre-board wheel/, "old wheels degrade by name");
   assert.match(out, /from=\/repo\/x|from=\[face predates birth-wheel\]/, "attribution from the face itself");
 });
+
+test("slice-3 wait door covers lane records: sealed APPROVE exits 0, running exits 3", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "sibyl-wait-lane-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const runsFile = join(dir, "runs.json");
+  const store = new RunStore({ runsFile, spaceRoot: join(dir, "spaces") });
+  const { record: done } = await store.createRun({ kind: "consult", artifact: "a.md", goal: "g" });
+  await store.appendOrUpdate({
+    ...done,
+    status: "done",
+    verdict: { verdict: "APPROVE", approvals: 3, rejects: 0, errors: 0, missing: 0 },
+    notes: "ballot ok",
+    updatedAt: new Date().toISOString(),
+  });
+  const { record: live } = await store.createRun({ kind: "audit", artifact: "b.md", goal: "g" });
+  const cliPath = new URL("../src/cli.ts", import.meta.url).pathname;
+  const hooks = new URL("../tools/register-ts.mjs", import.meta.url).pathname;
+  const run = (args: string[]): Promise<{ code: number | null; out: string }> =>
+    new Promise((res, rej) => {
+      const child = spawn(process.execPath, ["--import", hooks, cliPath, "wait", ...args], {
+        env: { ...process.env, SIBYL_STATE_FILE: runsFile },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let buf = "";
+      child.stdout.on("data", (b: Buffer) => { buf += b.toString(); });
+      child.stderr.on("data", (b: Buffer) => { buf += b.toString(); });
+      child.on("error", rej);
+      child.on("close", (code) => res({ code, out: buf }));
+    });
+  const r0 = await run([done.runId, "--timeout-ms", "5000", "--poll-ms", "100"]);
+  assert.equal(r0.code, 0, r0.out);
+  assert.match(r0.out, /status=done verdict=APPROVE kind=consult/);
+  const r3 = await run([live.runId, "--timeout-ms", "400", "--poll-ms", "100"]);
+  assert.equal(r3.code, 3, r3.out);
+  assert.match(r3.out, /timed out after 400 ms/);
+});

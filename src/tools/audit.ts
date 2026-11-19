@@ -13,10 +13,13 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { defineTool } from "./define.ts";
+import { errMessage } from "../util.ts";
 
 import { consultExecute } from "./consult.ts";
 import { internalError, readArtifact } from "./shared.ts";
 import type { ToolContextLike, ToolDeps } from "./shared.ts";
+import type { RunRecord } from "../state/index.ts";
+import { DEFAULT_SYNC_WAIT_MS, doorResult, laneReceiptText, startLaneDoor } from "./doors.ts";
 
 export const AUDIT_TOOL_NAME = "sibyl_audit";
 
@@ -44,8 +47,19 @@ export function buildAuditTool(deps: ToolDeps) {
       "face. REFUSES (no receipt) if the " +
       "fresh convener resolves to anything but INDEPENDENT, or the artifact drifts mid-ballot (VOID).",
     args: {
-      artifact: z.string().min(1).describe("Path to the artifact, or its inline content (multi-line)."),
+      artifact: z.string().min(1).describe("Path to the artifact, or inline content (multi-line)."),
       goal: z.string().min(1).describe("The question the audit must answer."),
+      async: z
+        .boolean()
+        .optional()
+        .describe("Default true: return a launch receipt immediately (verdict Q4 dual gate). false = bounded sync facade."),
+      sync_wait_ms: z
+        .number()
+        .int()
+        .min(0)
+        .max(600_000)
+        .optional()
+        .describe("With async=false: ms to wait for the sealed audit (default 60000) before returning the receipt."),
     },
     core: async (args, context) => {
       try {
@@ -57,10 +71,13 @@ export function buildAuditTool(deps: ToolDeps) {
   });
 }
 
-/** Testable core behind the tool wrapper (same signature the host drives). */
+/** Testable core behind the tool wrapper (same signature the host drives).
+ *  Async door (slice-3): the audit's own record is the wait handle; async
+ *  (default) answers with a receipt immediately, a sync call is the bounded
+ *  facade — it never recomputes itself, it awaits the ballot lane's facade. */
 export async function auditExecute(
   deps: ToolDeps,
-  args: { artifact: string; goal: string },
+  args: { artifact: string; goal: string; async?: boolean | undefined; sync_wait_ms?: number | undefined },
   ctx: ToolContextLike,
 ): Promise<string> {
   const start = await readArtifact(args.artifact, ctx.directory);
@@ -69,55 +86,101 @@ export async function auditExecute(
   }
   const shaStart = sha256(start.text);
 
-  const created = await deps.client.session.create({
-    body: { title: `sibyl:audit ${new Date().toISOString()}` },
-    query: { directory: ctx.directory },
+  const { record } = await deps.store.createRun({ kind: "audit", artifact: start.source, goal: args.goal });
+
+  startLaneDoor(record.runId, record.spaceDir, async () => {
+    try {
+      const seal = (patch: { status: "done" | "failed"; notes: string; verdict?: NonNullable<RunRecord["verdict"]> }) =>
+        deps.store.appendOrUpdate({ ...record, ...patch, updatedAt: new Date().toISOString() });
+
+      const created = await deps.client.session.create({
+        body: { title: `sibyl:audit ${new Date().toISOString()}` },
+        query: { directory: ctx.directory },
+      });
+      const auditor = created.data?.id ?? "";
+      if (auditor.length === 0) {
+        const why = created.error === undefined ? "no id in response" : JSON.stringify(created.error).slice(0, 140);
+        await seal({
+          status: "failed",
+          notes: `REFUSED: engine did not provision the fresh root convener (${why})`,
+        });
+        return `SIBYL AUDIT: refused — engine did not provision the fresh root convener (${why}); an audit without a resolvable auditor session is not an audit`;
+      }
+      const caller = ctx.sessionID.length > 0 ? ctx.sessionID : "headless";
+
+      // The ballot rides its own async lane; this lane consumes the ballot
+      // door's BOUNDED facade (sealed record only — Q4 lock: never recompute).
+      const ballot = await consultExecute(
+        deps,
+        { artifact: args.artifact, goal: args.goal, async: false, sync_wait_ms: 3_600_000 },
+        { ...ctx, sessionID: auditor },
+      );
+      const runId = RUN_ID_RE.exec(ballot)?.[1] ?? "";
+      const runs = await deps.store.load();
+      const rec = runs.find((r) => r.runId === runId);
+
+      if (rec === undefined || rec.status === "running") {
+        await seal({ status: "failed", notes: `ABORTED: ballot ${runId.length > 0 ? runId : "(unresolvable)"} silent in window` });
+        return (
+          `SIBYL AUDIT: ABORTED — ballot run ${runId.length > 0 ? runId : "(unresolvable)"} was still in flight at the end of ` +
+          `the audit window; nothing is sealed twice and no receipt is issued. The ballot lane keeps speaking; wait on it directly:\n` +
+          `  ${laneReceiptText("audit", runId.length > 0 ? runId : record.runId, record.spaceDir, deps.store.runsFile, import.meta.url)}`
+        );
+      }
+
+      const ind = rec.independence;
+      const independence = ind?.status ?? "MISSING-RECORD";
+      if (independence !== "INDEPENDENT") {
+        const ev = ind?.evidence ?? `run ${runId.length > 0 ? runId : "(unresolvable)"} not found in the store`;
+        await seal({ status: "failed", notes: `REFUSED: independence=${independence}` });
+        return (
+          `SIBYL AUDIT: REFUSED — the fresh convener ${auditor} resolved to independence=${independence}: ${ev}\n` +
+          `  the ballot ${runId.length > 0 ? runId : "(no run id)"} is archived as DATA and carries no audit receipt; ` +
+          "requested-by=" + caller + " (DATA only)"
+        );
+      }
+
+      const shaEnd = await artifactHash(args.artifact, ctx.directory);
+      if (shaEnd !== shaStart) {
+        await seal({ status: "failed", notes: `VOID: artifact drift mid-ballot (start ${shaStart.slice(0, 16)}, end ${shaEnd === null ? "unreadable" : shaEnd.slice(0, 16)})` });
+        return (
+          `SIBYL AUDIT: VOID — artifact bytes moved while the ballot was in flight ` +
+          `(start sha256 ${shaStart.slice(0, 16)}…, end ${shaEnd === null ? "unreadable" : `${shaEnd.slice(0, 16)}…`}); ` +
+          `run ${runId} archived as DATA; re-audit the current bytes`
+        );
+      }
+
+      const v = rec.verdict;
+      const counts = v === undefined ? "no verdict" : `${String(v.approvals)}A/${String(v.rejects)}R/${String(v.errors)}E/${String(v.missing)}M`;
+      const rules = rec.instrument?.rulesHash.slice(0, 12) ?? "no-instrument-face";
+      await seal({
+        status: "done",
+        notes: `ballot=${runId} auditor=${auditor}`,
+        ...(v !== undefined ? { verdict: v } : {}),
+      });
+      return (
+        [
+          `SIBYL AUDIT RECEIPT run=${runId}`,
+          `  audit-run=${record.runId} (this audit lane; wait on it: sibyl wait ${record.runId})`,
+          `  verdict=${v?.verdict ?? "unknown"} (${counts}) rules=${rules}`,
+          `  auditor-convener=${auditor} (fresh engine-provisioned root; session row retained >=90 days, after which sealed reap manifests carry the reconciliation face)`,
+          `  requested-by=${caller} — recorded as ledger data only; it neither convenes nor votes`,
+          `  artifact-sha256=${shaStart} (re-hashed after the ballot, identical — the receipt binds to these bytes)`,
+          "",
+          "--- ballot face ---",
+          ballot,
+        ].join("\n")
+      );
+    } catch (err) {
+      await deps.store
+        .appendOrUpdate({ ...record, status: "failed", updatedAt: new Date().toISOString(), notes: `LANE CRASHED: ${errMessage(err)}` })
+        .catch(() => {});
+      return `SIBYL AUDIT: run ${record.runId} FAILED: ${errMessage(err)}`;
+    }
   });
-  const auditor = created.data?.id ?? "";
-  if (auditor.length === 0) {
-    const why = created.error === undefined ? "no id in response" : JSON.stringify(created.error).slice(0, 140);
-    return `SIBYL AUDIT: refused — engine did not provision the fresh root convener (${why}); an audit without a resolvable auditor session is not an audit`;
+
+  if (args.async ?? true) {
+    return laneReceiptText("audit", record.runId, record.spaceDir, deps.store.runsFile, import.meta.url);
   }
-  const caller = ctx.sessionID.length > 0 ? ctx.sessionID : "headless";
-
-  const ballot = await consultExecute(deps, args, { ...ctx, sessionID: auditor });
-  const runId = RUN_ID_RE.exec(ballot)?.[1] ?? "";
-  const runs = await deps.store.load();
-  const rec = runs.find((r) => r.runId === runId);
-
-  const ind = rec?.independence;
-  const independence = ind?.status ?? "MISSING-RECORD";
-  if (independence !== "INDEPENDENT") {
-    const ev = ind?.evidence ?? `run ${runId.length > 0 ? runId : "(unresolvable)"} not found in the store`;
-    return (
-      `SIBYL AUDIT: REFUSED — the fresh convener ${auditor} resolved to independence=${independence}: ${ev}\n` +
-      `  the ballot ${runId.length > 0 ? runId : "(no run id)"} is archived as DATA and carries no audit receipt; ` +
-      "requested-by=" + caller + " (DATA only)"
-    );
-  }
-
-  const shaEnd = await artifactHash(args.artifact, ctx.directory);
-  if (shaEnd !== shaStart) {
-    return (
-      `SIBYL AUDIT: VOID — artifact bytes moved while the ballot was in flight ` +
-      `(start sha256 ${shaStart.slice(0, 16)}…, end ${shaEnd === null ? "unreadable" : `${shaEnd.slice(0, 16)}…`}); ` +
-      `run ${runId} archived as DATA; re-audit the current bytes`
-    );
-  }
-
-  const v = rec?.verdict;
-  const counts = v === undefined ? "no verdict" : `${String(v.approvals)}A/${String(v.rejects)}R/${String(v.errors)}E/${String(v.missing)}M`;
-  const rules = rec?.instrument?.rulesHash.slice(0, 12) ?? "no-instrument-face";
-  return (
-    [
-      `SIBYL AUDIT RECEIPT run=${runId}`,
-      `  verdict=${v?.verdict ?? "unknown"} (${counts}) rules=${rules}`,
-      `  auditor-convener=${auditor} (fresh engine-provisioned root; session row retained >=90 days, after which sealed reap manifests carry the reconciliation face)`,
-      `  requested-by=${caller} — recorded as ledger data only; it neither convenes nor votes`,
-      `  artifact-sha256=${shaStart} (re-hashed after the ballot, identical — the receipt binds to these bytes)`,
-      "",
-      "--- ballot face ---",
-      ballot,
-    ].join("\n")
-  );
+  return doorResult("audit", deps.store, record.runId, record.spaceDir, import.meta.url, args.sync_wait_ms ?? DEFAULT_SYNC_WAIT_MS);
 }

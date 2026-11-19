@@ -32,7 +32,9 @@ import type { SwarmReport, SwarmVerdict } from "../swarm/types.ts";
 import type { RunRecord } from "../state/index.ts";
 import { buildRepairDemand } from "./consult.ts";
 import { reclaimRunSessions, trackingClient } from "./reclaim.ts";
+import { errMessage } from "../util.ts";
 import { internalError, readArtifact, slotForModel } from "./shared.ts";
+import { DEFAULT_SYNC_WAIT_MS, doorResult, laneReceiptText, startLaneDoor } from "./doors.ts";
 import type { ToolContextLike, ToolDeps } from "./shared.ts";
 
 export const SWARM_TOOL_NAME = "sibyl_swarm";
@@ -71,6 +73,17 @@ export function buildSwarmTool(deps: ToolDeps) {
       artifact: z.string().min(1).describe("Path to the artifact, or its inline content (multi-line)."),
       goal: z.string().min(1).describe("What the swarm must produce or settle."),
       judge: z.boolean().optional().describe("Run the optional judge persona over the derived report (default: derived verdict only)."),
+      async: z
+        .boolean()
+        .optional()
+        .describe("Default true: return a launch receipt immediately (verdict Q4 dual gate). false = bounded sync facade."),
+      sync_wait_ms: z
+        .number()
+        .int()
+        .min(0)
+        .max(600_000)
+        .optional()
+        .describe("With async=false: ms to wait for the sealed record (default 60000) before returning the receipt."),
     },
     core: async (args, context) => {
       try {
@@ -100,7 +113,7 @@ async function finishRun(
 /** Testable core behind the tool wrapper (same signature the host drives). */
 export async function swarmExecute(
   deps: ToolDeps,
-  args: { artifact: string; goal: string; judge?: boolean | undefined },
+  args: { artifact: string; goal: string; judge?: boolean | undefined; async?: boolean | undefined; sync_wait_ms?: number | undefined },
   context: ToolContextLike,
 ): Promise<string> {
   const { client, options, store } = deps;
@@ -114,6 +127,11 @@ export async function swarmExecute(
   // the terminal record whichever way the workers land.
   const independence = await assessIndependence(client, directory, context.sessionID, read);
   const { record } = await store.createRun({ kind: "swarm", artifact: read.source, goal: args.goal });
+
+  // Async door (slice-3, verdict Q4 dual gate): the pipeline below IS the
+  // lane; async (default) answers with a receipt, sync is the bounded facade.
+  startLaneDoor(record.runId, record.spaceDir, async () => {
+    try {
 
   // H1 anti-bloat registration (I2 REGISTERED-ONLY): every session created
   // inside this call (architect + repairs, workers, judge) is captured; the
@@ -268,7 +286,19 @@ export async function swarmExecute(
     `  reclaim: ${reclaim.retainSessions ? "retained (retainSessions=true)" : `deleted=${String(reclaim.deleted.length)} skipped=${String(reclaim.skipped.length)} failed=${String(reclaim.failed.length)}`}`,
     `  store: ${store.runsFile}`,
   ];
-  return lines.join("\n");
+      return lines.join("\n");
+    } catch (err) {
+      await deps.store
+        .appendOrUpdate({ ...record, status: "failed", updatedAt: new Date().toISOString(), notes: `LANE CRASHED: ${errMessage(err)}` })
+        .catch(() => {});
+      return `SIBYL swarm: run ${record.runId} FAILED: ${errMessage(err)}`;
+    }
+  });
+
+  if (args.async ?? true) {
+    return laneReceiptText("swarm", record.runId, record.spaceDir, store.runsFile, import.meta.url);
+  }
+  return doorResult("swarm", store, record.runId, record.spaceDir, import.meta.url, args.sync_wait_ms ?? DEFAULT_SYNC_WAIT_MS);
 }
 
 function countTasks(tasks: readonly { status: string }[]): { done: number; failed: number; suspended: number } {

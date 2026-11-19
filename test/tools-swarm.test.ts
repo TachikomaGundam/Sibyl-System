@@ -92,7 +92,7 @@ async function oneRun(store: RunStore): Promise<RunRecord> {
 
 test("swarm happy path: plan->mint->dispatch->aggregate, APPROVE record + draft files", async () => {
   const { deps, ctx, store } = await fixture(happyScript());
-  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" }, ctx);
+  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" , async: false }, ctx);
 
   assert.ok(out.startsWith("SIBYL SWARM: APPROVE run sibyl-"), out.slice(0, 80));
   assert.ok(out.includes("done=2 failed=0 suspended=0"), out);
@@ -119,7 +119,7 @@ test("swarm judge=true: single judge session overrides the derived verdict after
     ...happyScript(),
     "sess-4": [{ text: "REJECT" }],
   });
-  const out = await swarmExecute(deps, { artifact: "a\nb", goal: "g", judge: true }, ctx);
+  const out = await swarmExecute(deps, { artifact: "a\nb", goal: "g", judge: true , async: false }, ctx);
 
   assert.ok(out.startsWith("SIBYL SWARM: REJECT"), out.slice(0, 40));
   assert.ok(out.includes("judge=REJECT (overrides derived APPROVE)"), out);
@@ -138,7 +138,7 @@ test("swarm judge garbage: unrecognized word keeps the derived verdict (gated by
     ...happyScript(),
     "sess-4": [{ text: "LGTM, looks great!" }],
   });
-  const out = await swarmExecute(deps, { artifact: "a\nb", goal: "g", judge: true }, ctx);
+  const out = await swarmExecute(deps, { artifact: "a\nb", goal: "g", judge: true , async: false }, ctx);
   assert.ok(out.startsWith("SIBYL SWARM: APPROVE"), out.slice(0, 40));
   assert.ok(out.includes("judge=inactive (unrecognized verdict word; derived kept)"), out);
   const run = await oneRun(store);
@@ -149,7 +149,7 @@ test("swarm plan failure: structured plan error -> run marked failed after ONE f
   const { deps, ctx, store, createCount } = await fixture({
     "sess-1": [{ text: "I will plan later, promise" }, { text: "still not JSON" }],
   });
-  const out = await swarmExecute(deps, { artifact: "a\nb", goal: "g" }, ctx);
+  const out = await swarmExecute(deps, { artifact: "a\nb", goal: "g" , async: false }, ctx);
 
   assert.ok(out.startsWith("SIBYL SWARM: plan failed"), out.slice(0, 60));
   assert.ok(out.includes("marked failed"), out);
@@ -166,7 +166,7 @@ test("swarm worker failure cascade: exhausted retries fail the task, dependent b
     "sess-3": [{ error: "worker exploded again" }], // t1 attempt 2 — retry cap reached -> failed
     // t2 depends on t1: never dispatched (dep not done) -> stays pending, mapped failed.
   });
-  const out = await swarmExecute(deps, { artifact: "a\nb", goal: "g" }, ctx);
+  const out = await swarmExecute(deps, { artifact: "a\nb", goal: "g" , async: false }, ctx);
 
   assert.ok(out.startsWith("SIBYL SWARM: CANNOT_ANSWER"), out.slice(0, 40)); // zero drafts = no verdict, not dissent
   assert.ok(out.includes("done=0 failed=2 suspended=0"), out);
@@ -188,7 +188,7 @@ test("swarm nests architect, worker and judge sessions under the caller", async 
     ...happyScript(),
     "sess-4": [{ text: "REJECT" }],
   });
-  await swarmExecute(deps, { artifact: "a\nb", goal: "g", judge: true }, ctx);
+  await swarmExecute(deps, { artifact: "a\nb", goal: "g", judge: true , async: false }, ctx);
   assert.ok(creates.length >= 4, `expected architect+2 workers+judge, got ${String(creates.length)}`);
   for (const c of creates) assert.equal(c.parentID, "ses_caller");
 });
@@ -197,7 +197,7 @@ test("swarm nests architect, worker and judge sessions under the caller", async 
 
 test("W2 swarm face: TERMINALS.txt carries a row per task; receipt line one shows the count", async () => {
   const { deps, ctx, store } = await fixture(happyScript());
-  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" }, ctx);
+  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" , async: false }, ctx);
   assert.ok(out.startsWith("SIBYL SWARM: APPROVE run sibyl-"), out.slice(0, 80));
   assert.ok(out.includes("(dead-without-record=0 rounds="), out.slice(0, 120));
   const run = await oneRun(store);
@@ -214,7 +214,7 @@ test("W2 dead-without-record: unrecordable rows force CANNOT_ANSWER, never a vot
     await mkdir(join(r.spaceDir, "TERMINALS.txt")); // the row file is a directory: append and read-back both fail
     return r;
   };
-  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" }, ctx);
+  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" , async: false }, ctx);
   assert.ok(out.includes("SIBYL SWARM: CANNOT_ANSWER"), out.slice(0, 80));
   assert.ok(out.includes("dead-without-record=2"), out.slice(0, 120));
   const run = await oneRun(store);
@@ -232,7 +232,7 @@ test("swarm draft write failure rejects the task instead of approving without a 
     return r;
   };
 
-  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" }, ctx);
+  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" , async: false }, ctx);
 
   assert.ok(!out.startsWith("SIBYL SWARM: APPROVE"), out.slice(0, 120));
   assert.ok(out.includes("done=0 failed=2 suspended=0"), out);
@@ -242,7 +242,7 @@ test("swarm draft write failure rejects the task instead of approving without a 
 
 test("W3 stamp: swarm terminal record carries the instrument face; receipt names the ruler", async () => {
   const { deps, ctx, store } = await fixture(happyScript());
-  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" }, ctx);
+  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" , async: false }, ctx);
   assert.match(out, /rules=[0-9a-f]{12} components=\d+/);
   const run = await oneRun(store);
   assert.deepEqual(run.instrument, instrumentFace());
@@ -250,7 +250,7 @@ test("W3 stamp: swarm terminal record carries the instrument face; receipt names
 
 test("W1 stamp: swarm terminal record carries the independence finding (bare mock => UNVERIFIABLE)", async () => {
   const { deps, ctx, store } = await fixture(happyScript());
-  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" }, ctx);
+  const out = await swarmExecute(deps, { artifact: "goal artifact text\nsecond line", goal: "build it" , async: false }, ctx);
   assert.ok(out.includes("independence=UNVERIFIABLE"), out.slice(0, 220));
   const run = await oneRun(store);
   assert.equal(run.independence?.status, "UNVERIFIABLE");

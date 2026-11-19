@@ -132,3 +132,14 @@
 - wait door extension: `wait <runId>` falls back to the runs.json store (lane records) when no chamber run dir matches; terminal row → exit 0/1 mapped from record status vocabulary (APPROVE/REJECT/CANNOT_ANSWER/EXHAUSTED terminal; running→ window). STALE class named: running rows older than createdAt+3×timeout are reported as stale-running (the 17 legacy rows prove the class); full reap machinery belongs to the admission slice.
 - Consumer inventory (verdict lock): callers of consultExecute/swarmExecute/auditExecute outside their own door files = NONE in src (grep receipt 2026-11-20, only a comment in probes.ts:372); tests call the executors directly (test/*.test.ts) — executor signatures stay callable-synchronous, so tests are unaffected; docs mention tool UX only.
 - NOT doing this slice (named): detached-process lanes (SDK trust surface), stale-row reaper, wiki publication. Rollback: single commit revert; async:false restores exact old behavior.
+
+## 2026-11-20 (slice-3 landed) 异步门：consult/swarm/audit 回执优先 + 有界同步外观 + wait 覆盖 lane 记录
+[line:abathur] 依据判决 sibyl-20261119T070218Z-152a Q4 双闸门锁：
+- 新增 src/tools/doors.ts：startLaneDoor（进程内车道，登记在飞，一 id 一道）；laneReceiptText（"launched — this is NOT a verdict" + wait/status/receipt 路径）；waitForSealed（只读 runs.json 密封记录，poll 500ms）；sealedFacadeText（先读 LANE_RECEIPT.txt，缺则记录面，绝不重算）；doorResult（async=false 的有界外观：窗内=密封面；超时=回执+具名 queue-latency 注）。
+- consult/swarm/audit 三门全部改造：车道登记（createRun）后车道体进 startLaneDoor；默认 async:true 立返回执；async:false 走有界外观。车道崩溃路径统一 seal failed（notes=LANE CRASHED:*）——running 挂死行从常态变成具名例外。
+- audit 自有 store 记录（RUN_KINDS += "audit"，wait 的句柄），票箱仍是 consult 行；回执新增 audit-run= 行；球窗内未密封→ABORTED 具名封口（不双封不产假）。consult 内层在 audit 车道里用 async:false+3.6M 窗消费票箱密封面（Q4 锁：只读不重算）。
+- CLI wait 扩 lane：无 chamber 面时轮询 runs.json 记录；exit 0=done 且 APPROVE/REJECT；1=failed/无票/失败性裁定；3=窗内无面。usage 文本同步。
+- 验收：新增 test/doors.test.ts 4 例（回执非判决+密封+回执文件；sync_wait_ms=0 纯回执；窗 overrun 具名注；窗内密封面二相合法）；既有 23 处 execute 直调测试加 async:false 保持同步语义；cli wait lane 例 1（done APPROVE→0，running→3）。npm test 607/607（基线 602 + 5）；typecheck 0 错；build 后 dist 标记 grep=3(index)+1(cli)。
+- N=10 事故类复零（"座位被多分钟同步调用劫持/假死"类）：stub 400ms×3 票在飞、10 连发回执延迟 4–10ms 全部 <250ms，10/10 密封 done。脚本为一次性内联（本条目含判据，可复写）。
+- 对全体席位的公开变化（E2 面随 rebuild 生效）：sibyl_consult/swarm/audit 默认改异步回执；要旧同步体验传 async:false（窗默认 60s）。回执教 wait。
+- 遗留具名：serve 重启会遗留 running 行（stale-running 类，17 行旧账在册）→ slice-4 准入+回收器；429 退避亦在 slice-4。
