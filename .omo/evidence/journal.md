@@ -250,3 +250,13 @@
 - 已知非缺陷披露：5e16 跑在 14:33 v2.2.2 重建之前的 dist 上，出生面被 START 覆写（face 无 birth 字段）= 伤 B 旧行为，预期内；新版本起新 run 终身带 birth。
 - 观察缺口（记档不擅动）：老 schema 面上判决数值结论（conf/voice 结构体）不入 face，结论只存于 judge/round-N.json + notes 文本；run-doctor 依 terminal+notes 映射够用，若要机器直读 conclusion 字段属 schema 演进，留待机主/后续代。
 - P1-2 验收判定：通过（全链路在真实满载下逐步可见、有界封账、缺员法、等待门语义四项全中）。
+
+## slice-10 (P1-3) MINI-DESIGN — TRIAGE 影子模式（只算不动作）
+- 权威锁（152a 判词逐字）："TRIAGE: mechanically computable features only (artifact byte size, disjoint evidence-category count, named domain-marker count); shadow-mode ≥5 runs against the closed 1/2/2/1 roster with quorum check, named outcome metrics, fail-to-default; skip-round authority restricted to the evidence-gathering round — PRO/CON clash, cross-critique and judge rounds are never skippable; drop the timeout-tier output entirely in v1."
+- 目标：scripts/triage-shadow.mjs —— 对已封账 run 做事后影子分诊：只读机械特征→输出封闭词表预测 pred=full|skip-evidence；与真实结局对照计分；数据行数(≥5)可见。判决庭协议永不读它。
+- 特征（全机械，跑前可得）：F1=target 文件字节数；F2=goal+target 前 2KB 中反引号包裹词元与路径样词元的计数（域标记数，正则入头部注释）；（evidence-rows 是跑后量，只做评分不做预测——防未来者把结局喂回预测侧）。
+- 预测规则 v1（封闭）：F1<2048 且 F2<=1 → skip-evidence；其余 full；任何输入畸形/文件缺失/面非封账 → fail-default=full 并计 score=fail-default。超时档位输出按判词整体砍掉（v1 不存在该字段）。
+- 评分（具名指标）：pred=skip 且真实 evidence 字节=0 → harmless（跳了无害）；pred=skip 且 evidence 字节>0 → HARM（跳了有害=误伤，转正否决信号）；pred=full → cover/miss 按是否 CONVERGED；quorum 检查=roster 覆盖 4 席否则 quorum=fail 只报不裁。
+- 写面：唯一写 = --emit 追加 .omo/evidence/TRIAGE-SHADOW.tsv（行含 run 目录绝对路径+face sha256）；结构守卫测试=源码只 import fs/crypto/path/os，禁 spawn/child_process/net。
+- 不做：不接协议、不改 run 目录、不预测超时/模型档位（判词砍掉）、不自动跳过任何非取证轮（输出词表里根本没有那个选项=机械不可跳，非口头承诺）。
+- 回滚：单提交反转。验收=命名测试 + /tmp 真数据 ≥5 行计分 + 结构守卫绿。
