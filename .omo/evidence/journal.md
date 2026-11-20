@@ -218,3 +218,15 @@
   4) 测试 +6（test/gc-run-dirs.test.ts 6 单元）→ 全量 629/629，typecheck 0。
 - 发布 v2.2.0：版本已 bump、dist 重建、npm pack 出 sibyl-system-2.2.0.tgz；publish=publish-gate（GH audit 绑 HEAD）+ 机主 E3 键；opencode.jsonc 翻钉=机主键。发布前六片能力对生产席=不存在（本条为据）。
 - P1 授权记录（机主"接受建议"）：顺序 RETROSPECTOR 载体 → 真实负载进度面复测 → TRIAGE 影子模式（≥5 跑次，只记录）。下一哨醒即开工第一件。
+
+## slice-8 (P1-1) MINI-DESIGN — RETROSPECTOR as carriers + verifier (2026-11-20, 机主批准 m01755 第6条)
+- 152a 锁逐字要点：RETROSPECTOR 必须复用既有载体（PRESCRIPTION-*/FOLLOWUPS/journal），不得新造平行文件；教训条目必须带 path+sha256 证据；SOP 注入未经批准不得发生；SOP 版本哈希与 rulesHash 并钉。
+- 目标不变量：任何进入注入面（SOP/裁决提示）的教训 = 具名 + 已批 + 证据可重放。消灭的病类：教训散落在会话记忆里、不可回查、不可重验哈希。
+- 设计：scripts/run-retro.mjs（规则式，零 LLM——LLM 复盘席本批不做，锁内）：
+  1) 扫已封舱 run（--root /tmp）+ runs.json 门行；受伤口径 = 面 terminal ∈ {NEEDS_HUMAN,MEMBER_LOST,TIMEOUT}、gap 行含 PARTIAL/NAMED-VACANCY、failed 门行、异纸 dissent；
+  2) 对每个受伤口径产 LESSONS.md 建议条目（status: proposed）：id、run 引用、症状行、类（闭集枚举 timeout|vacancy|member-lost|abort|dissent|lane-fail|ok-skip）、载体提案（journal|FOLLOWUPS|PRESCRIPTION-<wheel>）、证据数组 {path, sha256 实测重算}；
+  3) 校验模式 --verify <file>：逐条重算引用哈希+路径可达，输出每条 PASS/FAIL（可重放性=机械可判）；
+  4) 写入面：--emit 追加进 .omo/evidence/LESSONS.md（新载体文件，但属**账本**类，不是第二套 SOP——注入面仍只有 SOP；此点=锁的解读，注记于此）；批准的流程=人把 proposed 改成 approved 或我在呈报里申请、机主点头后置 approved。
+  5) SOP 哈希钉：LESSONS.md 头部行 `sop_sha256=` 实测 docs?（SOP 实物=各角色 SOP 文件，取 src/sop/ 拼接哈希，与 rulesHash 同法）+ 每次 emit 重钉。
+- 不做：不改任何运行时路径；不动注入；run-doctor 不改（复盘消费其输出词汇但不 import）。回滚=删脚本+LESSONS.md。
+- 验收：命名集成测试（fixture 伤口 run → 建议条目 → emit → verify 全 PASS；篡改引用 → FAIL）；N=10：真实历史 run 抽 10 个（含 152a/ce0a/cf0d/18d4 + 6 历史）全条目引用可重放。
