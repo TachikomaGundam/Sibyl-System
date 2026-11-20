@@ -236,3 +236,10 @@
 - LESSONS.md 首账：真实历史 14 条全部 emitted，verify 14/14 PASS（含 SimpleCut 1eac、12 条 11-04/05 TIMEOUT 旧世代、异纸 0 条本世代）。验收 N=14≥10。
 - 锁解读注记：LESSONS.md=账本类载体（proposed/approved 状态机），非第二套 SOP；注入面仍唯一，批准=人类改状态。carrier 提案 journal|FOLLOWUPS 沿用 152a 点名实物（PRESCRIPTION-* 轮盘在盘=既有）。
 - 测试 test/retro.test.ts 2/2（spawn 产物面）；全套 631/631；typecheck 0。README 行+package files+run-retro；版本 2.2.1（v2.2.0 标签不动，新标签 v2.2.1 指 tree=tarball 防"工作=发布"漂移再犯）。
+
+## slice-9 (P1-2) landed — 真实负载复测抓到三只 stub 测试永远抓不到的伤
+- 复测主体：真实判决庭 run 5e16（dist --detach 路径、maxRounds=1、GPU 89-100% 满载下运行中；黑板/出生面/握手全活，等待门=哨兵双岗）。
+- 伤A（测试漏写共享面，具名+已堵）：test/cli.test.ts "opencodeBin defaults" 直接 resolveRun 不带 --run-root → 每次全量测试在 /tmp（生产 run 根）种 2 个 exam 僵尸目录（14:02/14:10 两对实锤，profile=exam/target="-" 指纹对上）。修法=测试自带临时 root+清理，注释立"直调 resolveRun 必带 --run-root"入法。归因链=mkdirPrivate 临时插桩抓到 cli.test.ts:164/168 行号（插桩当日还原，未提交）。教训：E0 面（/tmp 生产根）被测试写脏=进度面假死亡信号，stub 全绿也照漏。
+- 伤B（出生归因被 START 覆写，具名+已修）：ChamberRecord 早已声明 birth 字段但校验器 pick 未带、startRecord 丢弃且把 serial 1→0 重置 → 运行中的 run 在进度面显示 "[face predates birth-wheel]"。修法=birth 进校验器（形状校验+透传）+startRecord 携带 birth/serial 前递；LAW 注释改写（birth 伴随全部面终身）。命名集成测试：test/chamber-protocol.test.ts "LAW: birth attribution rides every face"。
+- 版本：2.2.1 制品已含 P1-1 但不含本伤，另发 2.2.2（tree=tarball=tag 三对齐原则）。新 dist sha：index 37aac6c3…、cli 3797f376…（src 有改动，旧对账数字作废于本条）。
+- 全套 632/632；typecheck 0。遗留：5e16 封账后补终态数字；14:10 两僵尸对留给 gc 正常通道处理（出生面在、非密封，30 天到期搬废弃归档——不手删，走自家法律）。

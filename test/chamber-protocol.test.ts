@@ -480,3 +480,28 @@ test("slice-2 board: PROGRESS.jsonl carries run-start, every phase start/end, ru
   // roles with no pidfile) — the board must have reaped exactly those:
   assert.equal(rows.filter((r) => r["ev"] === "orphan-reap").length, 4);
 });
+
+test("LAW: birth attribution rides every face — START carries birth + serial forward", async () => {
+  // live-load retest 2026-11-20 wound: startRecord overwrote the CLI birth face,
+  // so RUNNING runs showed no attribution on the progress face.
+  const { dir, cfgBase } = await fixture("birthlaw");
+  const facePath = join(dir, "run", "run-record.json");
+  await mkdir(join(dir, "run"), { recursive: true });
+  await writeFile(facePath, JSON.stringify({
+    schema: 1, runId: cfgBase.runId, serial: 1, profile: "review", goal: "g",
+    target: cfgBase.targetPath, runDir: cfgBase.runDir, createdAt: "x", updatedAt: "x",
+    terminal: null, birth: { pid: 4242, cwd: "/some/cwd", at: "2026-11-20T00:00:00.000Z" },
+    roster: [], judgePool: [], seed: "s", drawCommit: "0".repeat(64), judgeModelId: "", rounds: 0, artifacts: [], evidenceRows: 0,
+  }), "utf8");
+  const lane = stubLane(writer(dir, DEFAULT_CONTENT));
+  const res = await runChamber({ ...cfgBase, lane });
+  assert.equal(res.terminal, "CONVERGED");
+  const face = JSON.parse(await readFile(facePath, "utf8")) as Record<string, unknown>;
+  const birth = face["birth"] as Record<string, unknown> | undefined;
+  assert.ok(birth !== undefined, "face must carry birth after START");
+  assert.equal(birth["pid"], 4242);
+  assert.equal(birth["cwd"], "/some/cwd");
+  assert.equal(face["serial"], 1, "serial must carry forward from the birth face, not reset");
+  const closed = JSON.parse(await readFile(join(dir, "run", "run-record.json"), "utf8")) as Record<string, unknown>;
+  assert.ok(closed["birth"] !== undefined, "closed face keeps birth too");
+});

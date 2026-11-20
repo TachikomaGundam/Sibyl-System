@@ -85,8 +85,10 @@ export type ChamberRecord = {
    *  startRecord from the existing face; additive-optional, schema stays 1. */
   provenance?: { repoPath: string; headSha: string; targetSha256: string };
   /** birth stamp (E1, incident 2026-11-19): minted by the CLI resolver the
-   *  moment the run dir exists; replaced faces keep it only in the birth
-   *  face itself — its presence marks a face that predates chamber start. */
+   *  moment the run dir exists. LAW REVISED 2026-11-20 (live-load retest): it now
+   *  rides EVERY face for the run's whole life — START carries it forward, so a
+   *  RUNNING run is attributable on the progress face instead of showing
+   *  "[face predates birth-wheel]". Its absence still means a pre-birth-wheel face. */
   birth?: { pid: number; cwd: string; at: string };
   schema: number;
   runId: string;
@@ -257,6 +259,14 @@ export function validateChamberRecord(raw: unknown): { ok: true; record: Chamber
       ["repoPath", "headSha", "targetSha256"].every((k) => typeof (p as Record<string, unknown>)[k] === "string");
     if (!okProv) return { ok: false, reason: "provenance must be {repoPath,headSha,targetSha256: string} when present" };
   }
+  if (o["birth"] !== undefined) {
+    const b = o["birth"];
+    const okBirth = typeof b === "object" && b !== null &&
+      typeof (b as Record<string, unknown>)["pid"] === "number" &&
+      typeof (b as Record<string, unknown>)["cwd"] === "string" &&
+      typeof (b as Record<string, unknown>)["at"] === "string";
+    if (!okBirth) return { ok: false, reason: "birth must be {pid:number, cwd:string, at:string} when present" };
+  }
   const record: ChamberRecord = {
     schema: RECORD_SCHEMA,
     runId: o["runId"],
@@ -283,6 +293,10 @@ export function validateChamberRecord(raw: unknown): { ok: true; record: Chamber
   if (o["provenance"] !== undefined) {
     const p = o["provenance"] as Record<string, string>;
     record.provenance = { repoPath: p["repoPath"] ?? "", headSha: p["headSha"] ?? "", targetSha256: p["targetSha256"] ?? "" };
+  }
+  if (o["birth"] !== undefined) {
+    const b = o["birth"] as Record<string, string | number>;
+    record.birth = { pid: Number(b["pid"]), cwd: String(b["cwd"]), at: String(b["at"]) };
   }
   return { ok: true, record };
 }

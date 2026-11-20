@@ -161,14 +161,18 @@ test("resolveRun: opencodeBin defaults to PATH name, never empty", async () => {
   const saved = process.env.OPENCODE_BIN;
   delete process.env.OPENCODE_BIN;
   try {
-    const f = parseCliArgs(["run", "--target", "-", "--goal", "g", "--profile", "exam", "--scenario", "scenarios/portable-device-binding.json", "--model", "p/m"]);
+    const root = await mkdtemp(join(tmpdir(), "sibyl-cli-bin-root-"));
+    // LANE-ISOLATION LAW (live-load retest 2026-11-20): direct resolveRun calls create
+    // real run dirs at the default root — tests MUST pin --run-root to their own temp dir.
+    const f = parseCliArgs(["run", "--target", "-", "--goal", "g", "--profile", "exam", "--scenario", "scenarios/portable-device-binding.json", "--model", "p/m", "--run-root", root]);
     const r = await resolveRun(f.flags);
     assert.ok(r.ok, "exam resolve must pass with the shipped scenario");
     assert.equal((r as { run: { laneCfg: { opencodeBin: string } } }).run.laneCfg.opencodeBin, "opencode");
-    const f2 = parseCliArgs(["run", "--target", "-", "--goal", "g", "--profile", "exam", "--scenario", "scenarios/portable-device-binding.json", "--model", "p/m", "--opencode-bin", "/abs/opencode"]);
+    const f2 = parseCliArgs(["run", "--target", "-", "--goal", "g", "--profile", "exam", "--scenario", "scenarios/portable-device-binding.json", "--model", "p/m", "--opencode-bin", "/abs/opencode", "--run-root", root]);
     const r2 = await resolveRun(f2.flags);
     assert.ok(r2.ok);
     assert.equal((r2 as { run: { laneCfg: { opencodeBin: string } } }).run.laneCfg.opencodeBin, "/abs/opencode");
+    await rm(root, { recursive: true, force: true });
   } finally {
     if (saved !== undefined) process.env.OPENCODE_BIN = saved;
   }

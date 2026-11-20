@@ -598,6 +598,19 @@ async function startRecord(cfg: ChamberConfig, roster: RosterRef[], drawCommit: 
   }
   if (prov === undefined) prov = (await probeProvenance(cfg.targetPath)) ?? undefined;
   if (prov !== undefined) base.provenance = prov;
+  if (priorFace !== null) {
+    // The birth face is authoritative for attribution and serial (live-load retest
+    // 2026-11-20: START used to drop birth and reset serial 1 -> 0 on every run).
+    const b = priorFace["birth"];
+    if (typeof b === "object" && b !== null && typeof (b as Record<string, unknown>)["pid"] === "number") {
+      base.birth = {
+        pid: (b as { pid: number }).pid,
+        cwd: String((b as Record<string, unknown>)["cwd"] ?? ""),
+        at: String((b as Record<string, unknown>)["at"] ?? ""),
+      };
+    }
+    if (typeof priorFace["serial"] === "number" && priorFace["serial"] >= 1) base.serial = priorFace["serial"];
+  }
   const first = await finalizeRecord(base);
   if (!first.ok) throw new Error(`START record refused: ${first.drift.join("; ")}`);
   await appendProgress(cfg.runDir, { ev: "run-start", runId: cfg.runId, pid: process.pid });
