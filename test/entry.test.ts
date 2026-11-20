@@ -100,18 +100,30 @@ function fakeV2(handlers: FakeHandlers = {}) {
   return { ctx, calls, hooks, dispose };
 }
 
-/** Run setup with the given raw options, capturing console.error. */
+/** Run setup with the given raw options, capturing console.error.
+ * ISOLATION LAW (wound of 2026-11-20, disclosed): setup() now fires the lane-
+ * door orphan reaper, which WRITES the state store. Every setup-driven test
+ * must therefore point SIBYL_STATE_FILE at a per-test temp file — a test that
+ * setup()es against the default path writes the REAL ~/.sibyl/runs.json.
+ * That is exactly how 17 production ghost rows got sealed by a test run. */
 async function setupWith(options: unknown) {
   const fake = fakeV2();
   (fake.ctx as unknown as { options: unknown }).options = options;
   const lines: string[] = [];
   const real = console.error;
+  const dir = await mkdtemp(join(tmpdir(), "sibyl-entry-test-"));
+  const prev = process.env["SIBYL_STATE_FILE"];
+  process.env["SIBYL_STATE_FILE"] = join(dir, "runs.json");
   console.error = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
   let cleanup: (() => Promise<void> | void) | void;
   try {
     cleanup = (await SibylPlugin.setup(fake.ctx)) as (() => Promise<void> | void) | void;
   } finally {
     console.error = real;
+    if (prev === undefined) delete process.env["SIBYL_STATE_FILE"];
+    else process.env["SIBYL_STATE_FILE"] = prev;
+    const { rm } = await import("node:fs/promises");
+    await rm(dir, { recursive: true, force: true });
   }
   return { ...fake, lines, cleanup };
 }

@@ -206,3 +206,15 @@
 - Signature #1 具名+已修: test/chamber-protocol.test.ts A2 asserted killed[0]==="judge" — the injected kill (setTimeout) vs close() orphan sweep is a scheduler race under parallel-suite load; sweep-first flipped the assertion (capture loop RUN 3 reproduced, log line 7747). Fix: drop the ORDER assertion, keep the count invariant (sorted deepEqual judge×2 + one per role) — proves injection AND sweep fired, order-free. Named at m01674 capture (RECORDED at run 3 of the first loop).
 - Signature #2 (rare, unattributed): 3 sightings (613/1 slice-4; 623/1 twice), each time zero `not ok` lines — an unhandled rejection (ENOENT-flavored open, stack pointed into the A2 test callback region in one sighting) crashing one file process; original capture logs were overwritten before attribution (capture-hygiene wound: never rm the previous capture before a new one). Countermeasure: 12 consecutive monitoring rounds running (2 armed loops of 6, /tmp/flake-capture.log + /tmp/flake-capture2.log preserved append-only); on next sighting capture message+path+stack verbatim.
 - Rule applied: no "closed" claim until signature #2 named+fixed or 12 clean rounds reported as monitored (not closed).
+
+## 2026-11-20 机主逐条裁决（m01755）+ 两项更正 + 今日落地
+- 裁决：①问根源：僵尸目录如何根除、为何搬不删 ②冻结本身可，静默冻结不可，机制上解决 ③限流问题要彻底修复方案（产品层面不可容忍） ④插件接线选 B：工作代码与发布代码不能混淆（原则性） ⑤跨线通道按 Q6b 结案，PCB 侧整改由机主中转 ⑥P1 三件按建议顺序授权（复盘载体→真实负载复测→分诊影子）。
+- 更正一（撤回昨日虚假披露）：slice-4 呈报称"live serve 从工作区 dist 加载插件"——今日实探 /home/lab/.config/opencode/opencode.jsonc plugins 条目 = "sibyl-system@2.1.0"（registry 发布通道，11-16 起）；插件缓存 /home/lab/.cache/opencode/npm/sibyl-system@2.1.0/.../dist/index.js 内 reapOrphanLanes 出现次数=0 → 生产插件=发布件，六片新代码从未进入生产席。此前误述撤回。
+- 更正二（17 条生产幽灵行 sealing 归因）：真凶=test/entry.test.ts 的 setupWith() 未设 SIBYL_STATE_FILE → SibylPlugin.setup → reapOrphanLanes 打到默认库 /home/lab/.sibyl/runs.json（19:00:47Z=我全量测试时刻，非任何 serve）。sealing 语义本身正确（17 行确为死幽灵），但写入通道违规=测试隔离伤，本席自装新代码引入。已修：setupWith 现强制 per-test 临时 state file（隔离条款入注释）。不回滚 sealing（行本就死，回滚=篡改事实）。
+- 落地（今日，待提交后补 hash）：
+  1) gc delete-empty 类：无面+零文件+超 --empty-after-minutes=60 → 删除（无损，apply 时复证空性）；曾有任何字节的目录维持"搬不删"。实弹干跑：candidates=896 → to-delete-empty=794、archive=23、move=7、keep=72。根源答：新建僵尸已由出生面+握手修复根绝（本机工作码），生产席仍在 2.1.0（无出生面）故仍产僵尸——发布即根绝；SIGKILL 微窗残留=空壳，由 delete-empty 无损清。
+  2) run-doctor 扫描尾行 loud-frozen：每扫必报 apply-side=FROZEN、待裁建议数、"打印命令人可即跑、机器永不自动"——静默冻结缺陷闭合。
+  3) entry.test 测试隔离修复（见更正二）。
+  4) 测试 +6（test/gc-run-dirs.test.ts 6 单元）→ 全量 629/629，typecheck 0。
+- 发布 v2.2.0：版本已 bump、dist 重建、npm pack 出 sibyl-system-2.2.0.tgz；publish=publish-gate（GH audit 绑 HEAD）+ 机主 E3 键；opencode.jsonc 翻钉=机主键。发布前六片能力对生产席=不存在（本条为据）。
+- P1 授权记录（机主"接受建议"）：顺序 RETROSPECTOR 载体 → 真实负载进度面复测 → TRIAGE 影子模式（≥5 跑次，只记录）。下一哨醒即开工第一件。

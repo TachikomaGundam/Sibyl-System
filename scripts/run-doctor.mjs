@@ -168,3 +168,13 @@ for (const c of cert) {
 }
 const dead = cert.filter((c) => c.verdict === "error" || c.verdict === "timeout").length;
 console.log(`# runs=${String(cert.length)} certified-dead=${String(dead)} suspected=${String(cert.filter((c) => c.verdict === "suspected").length)} live=${String(cert.filter((c) => c.verdict === "live").length)} ok=${String(cert.filter((c) => c.verdict === "ok").length)}`);
+// FREEZE MUST BE LOUD (owner ruling 2026-11-20: frozen-by-design is fine,
+// SILENTLY frozen is the defect): every scan states the apply-side status,
+// the awaiting-ruling count, and where the ruling lives.
+{
+  const frozen = cert.filter((c) => c["redispatch-proposal"] !== undefined).length;
+  console.log(
+    `# apply-side=FROZEN (by design, ruling ref journal L-10): ${String(frozen)} redispatch proposal(s) printed above await owner ruling; ` +
+      `frozen means the doctor PRINTS commands and never runs them — a human may execute any printed command today.`,
+  );
+}
