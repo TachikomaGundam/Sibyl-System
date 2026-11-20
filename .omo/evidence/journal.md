@@ -230,3 +230,9 @@
   5) SOP 哈希钉：LESSONS.md 头部行 `sop_sha256=` 实测 docs?（SOP 实物=各角色 SOP 文件，取 src/sop/ 拼接哈希，与 rulesHash 同法）+ 每次 emit 重钉。
 - 不做：不改任何运行时路径；不动注入；run-doctor 不改（复盘消费其输出词汇但不 import）。回滚=删脚本+LESSONS.md。
 - 验收：命名集成测试（fixture 伤口 run → 建议条目 → emit → verify 全 PASS；篡改引用 → FAIL）；N=10：真实历史 run 抽 10 个（含 152a/ce0a/cf0d/18d4 + 6 历史）全条目引用可重放。
+
+## slice-8 (P1-1) landed — RETROSPECTOR carriers + verifier (commit 见下, v2.2.1)
+- scripts/run-retro.mjs (zero-LLM, scan READ-ONLY; sole write = --emit LESSONS.md): 受伤口径=terminal∈{NEEDS_HUMAN+ABORTED,MEMBER_LOST,TIMEOUT}/gap NAMED-VACANCY/timeout/board≠face dissent/lane failed；建议条目 status=proposed，引用=当场重算 path+sha256；--verify 永远重放（hash-drift=FAIL, exit1）；sop_pin 经 instrumentFace() 同源导入（首版相对路径 import 失败静默降级 git HEAD——已修，教训：子进程 import 必须 file:// 绝对路径）。
+- LESSONS.md 首账：真实历史 14 条全部 emitted，verify 14/14 PASS（含 SimpleCut 1eac、12 条 11-04/05 TIMEOUT 旧世代、异纸 0 条本世代）。验收 N=14≥10。
+- 锁解读注记：LESSONS.md=账本类载体（proposed/approved 状态机），非第二套 SOP；注入面仍唯一，批准=人类改状态。carrier 提案 journal|FOLLOWUPS 沿用 152a 点名实物（PRESCRIPTION-* 轮盘在盘=既有）。
+- 测试 test/retro.test.ts 2/2（spawn 产物面）；全套 631/631；typecheck 0。README 行+package files+run-retro；版本 2.2.1（v2.2.0 标签不动，新标签 v2.2.1 指 tree=tarball 防"工作=发布"漂移再犯）。
