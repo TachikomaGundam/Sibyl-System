@@ -243,3 +243,10 @@
 - 伤B（出生归因被 START 覆写，具名+已修）：ChamberRecord 早已声明 birth 字段但校验器 pick 未带、startRecord 丢弃且把 serial 1→0 重置 → 运行中的 run 在进度面显示 "[face predates birth-wheel]"。修法=birth 进校验器（形状校验+透传）+startRecord 携带 birth/serial 前递；LAW 注释改写（birth 伴随全部面终身）。命名集成测试：test/chamber-protocol.test.ts "LAW: birth attribution rides every face"。
 - 版本：2.2.1 制品已含 P1-1 但不含本伤，另发 2.2.2（tree=tarball=tag 三对齐原则）。新 dist sha：index 37aac6c3…、cli 3797f376…（src 有改动，旧对账数字作废于本条）。
 - 全套 632/632；typecheck 0。遗留：5e16 封账后补终态数字；14:10 两僵尸对留给 gc 正常通道处理（出生面在、非密封，30 天到期搬废弃归档——不手删，走自家法律）。
+
+## P1-2 终局 — 真实负载全链路时间线（run 5e16 封账，验收通过）
+- 时间线（全取系统时钟，黑板+账本对账一致）：14:13:25 发车 → 取证 15m08s ok(6654B) → 正反并行 14:28:33 开跑 → 正方 14:50:53 ok(7333B，超界 140.7s 宽限内 salvaged 保留) → 反方 15:03:33 恰在 35m 界（roleTimeout 1200s+grace 900s）零字节封 TIMEOUT → 具名缺员法当场生效 → 同判官持缺员披露判决 8m45s → 15:12:18 封账 terminal=CONVERGED，结论 NEEDS_HUMAN（法官亲笔：机械底线=非可批 advisory；缺位 con 不得视为同意）。全程 58m53s，一轮上限内完成。
+- 现场实证清单（stub 测试给不了的）：①有界封账精确命中（35m 整）②salvage 保留路径首次真载开火（pro 超界 140.7s 工作保留）③具名缺员法首次真载开火（notes 含 NAMED-VACANCY 行、判词引用缺位不表态原则）④黑板 10 行全链可回放+run-end 落盘⑤CHECKSUMS 全 OK⑥等待门两段：55m 窗口如实报 3，重上后封账即报 0——无一次假死/假活。
+- 已知非缺陷披露：5e16 跑在 14:33 v2.2.2 重建之前的 dist 上，出生面被 START 覆写（face 无 birth 字段）= 伤 B 旧行为，预期内；新版本起新 run 终身带 birth。
+- 观察缺口（记档不擅动）：老 schema 面上判决数值结论（conf/voice 结构体）不入 face，结论只存于 judge/round-N.json + notes 文本；run-doctor 依 terminal+notes 映射够用，若要机器直读 conclusion 字段属 schema 演进，留待机主/后续代。
+- P1-2 验收判定：通过（全链路在真实满载下逐步可见、有界封账、缺员法、等待门语义四项全中）。
