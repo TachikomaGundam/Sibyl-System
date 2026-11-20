@@ -260,3 +260,12 @@
 - 写面：唯一写 = --emit 追加 .omo/evidence/TRIAGE-SHADOW.tsv（行含 run 目录绝对路径+face sha256）；结构守卫测试=源码只 import fs/crypto/path/os，禁 spawn/child_process/net。
 - 不做：不接协议、不改 run 目录、不预测超时/模型档位（判词砍掉）、不自动跳过任何非取证轮（输出词表里根本没有那个选项=机械不可跳，非口头承诺）。
 - 回滚：单提交反转。验收=命名测试 + /tmp 真数据 ≥5 行计分 + 结构守卫绿。
+
+## slice-10 (P1-3) landed — TRIAGE 影子模式 + 顺手把偶发失败第二类具名钉死
+- scripts/triage-shadow.mjs：只读事后影子分诊。特征=目标字节+域标记计数（封闭正则入头部）；预测词表封闭 full|skip-evidence（非取证轮机械不可跳——词表里根本没有=构造性非承诺性）；任何畸形=fail-default=full；超时档位输出按判词整体缺席 v1；评分 harmless/HARM/cover/miss；HARM>0 即打印 VETO SIGNAL（转正否决）。唯一写面 --emit → .omo/evidence/TRIAGE-SHADOW.tsv（行=时刻+run 目录绝对路径+face sha256+预测+评分）。协议永不读它。
+- 首批真数据（--limit=400 实跑）：17 个已封账结局计分（≥5 达标）：cover=12 miss=4 HARM=1。HARM=5e16（215 字节小目标却产出 6654B 被用证据）——朴素尺寸规则会误伤，影子数据的存在意义当场兑现：转正被机器否决，不是被嘴否决。
+- 结构守卫测试：源码 import 白名单 node:crypto/fs/path、禁 spawn/net、词表守卫（判词引用的注释行豁免，守代码不守引文——首轮因此红过，教训入测试注释）。test/triage-shadow.test.ts 2/2。
+- 顺带钉死 flake 第二类（签名#2 具名）：tools-consult "repair" 案在满载下翻车现场=receipt 竞态——车道先封账、包衣后写 LANE_RECEIPT.txt，同步门面轮询先见封账即渲染"record 重建"文案，严格断言判死。此前 613/1、623/1、622/1 无 not-ok 行的目击皆属此类竞态族。根治在门层：sealedFacadeText 给 receipt 落盘 3s 结算窗（崩溃车道不写 receipt 的重建兜底保留）。复证：门族四文件 3 轮 37/37 + 全套 6 轮 fail=0×6。此前 b26 的"签名#2 未归因"至此归因完毕，伤单结案。
+- 版本 2.2.3（src 有改动）：dist/index.js 17b19243…、dist/cli.js 3797f376…（未变）。全套 636/636。
+- P1 三件至此全部落地：RETROSPECTOR 载体✓ 真实负载复测✓ TRIAGE 影子✓（影子数据 17 行已入账，转正讨论被 HARM=1 机器否决——这正是设计目的）。
+- 更正（L-RECEIPT，本机主纪律）：上条"636/636"为手滑，实测=**634/634**（15:23:0x 输出为准；6 轮压测各 fail=0 同值）。提交信息已 amend 修正、标签重指；制品 2.2.3 内容不受影响（版本/文件表/dist 哈希均以已核数字为准）。

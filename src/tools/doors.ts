@@ -187,10 +187,20 @@ export async function waitForSealed(store: RunStore, runId: string, budgetMs: nu
 export async function sealedFacadeText(doorName: string, record: RunRecord): Promise<string> {
   const receiptFile = join(record.spaceDir, LANE_RECEIPT_FILE);
   let text = "";
-  try {
-    text = await readFile(receiptFile, "utf8");
-  } catch {
-    text = "";
+  // The lane writes the receipt file AFTER the store seal (body-seals-then-
+  // wrapper-writes ordering) — so a just-sealed record legitimately has no
+  // receipt YET. Named structural race, fixed at the door: give the receipt
+  // write its bounded moment to land before falling back to reconstruction
+  // (the reconstruction path stays for crashed lanes that never write).
+  const settleDeadline = Date.now() + 3000;
+  for (;;) {
+    try {
+      text = await readFile(receiptFile, "utf8");
+    } catch {
+      text = "";
+    }
+    if (text.trim().length > 0 || Date.now() >= settleDeadline) break;
+    await new Promise((r) => setTimeout(r, 50));
   }
   if (text.trim().length > 0) return text.trimEnd();
   const verdict = record.verdict !== undefined ? record.verdict.verdict : "no verdict tag";

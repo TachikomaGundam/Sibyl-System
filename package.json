@@ -1,6 +1,6 @@
 {
   "name": "sibyl-system",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "license": "MIT",
   "type": "module",
   "description": "Sibyl-System: democratic-centralism review chamber (one conclusion, one voice) + fail-closed council voting + dynamic swarm plugin for OpenCode",
@@ -32,6 +32,7 @@
     "scripts/gc-run-dirs.mjs",
     "scripts/gc-run-dirs.d.mts",
     "scripts/run-retro.mjs",
+    "scripts/triage-shadow.mjs",
     "scripts/chambers-now.mjs"
   ],
   "scripts": {
